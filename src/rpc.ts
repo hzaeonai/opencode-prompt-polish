@@ -25,7 +25,7 @@ const customSchema = {
   properties: {
     url: { type: "string" },
     model: { type: "string" },
-    reasoningEffort: { type: "string" },
+    reasoningEffort: { type: "string", enum: ["off", "low", "medium", "high"] },
   },
   required: ["url", "model", "reasoningEffort"],
   additionalProperties: false,

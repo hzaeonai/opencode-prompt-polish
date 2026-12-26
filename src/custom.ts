@@ -141,8 +141,8 @@ export async function requestCustomText(
     messages,
     stream: false,
   }
-  const effort = custom.reasoningEffort.trim()
-  if (effort && effort.toLowerCase() !== "default") body.reasoning_effort = effort
+  const effort = custom.reasoningEffort.trim().toLowerCase()
+  if (effort === "low" || effort === "medium" || effort === "high") body.reasoning_effort = effort
 
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
   const runFetch = options.fetch ?? fetch

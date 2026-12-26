@@ -93,7 +93,7 @@ test("omits empty/default effort and falls back from 404 to the conventional ver
     res.end(JSON.stringify({ choices: [{ message: { content: [{ type: "text", text: "请" }, { type: "text", text: "修复登录问题。" }] }, finish_reason: "stop" }] }))
   })
   try {
-    const result = await requestCustomText(baseCustom(mock.url, { reasoningEffort: " DEFAULT " }), "expand", "修复登录", {
+    const result = await requestCustomText(baseCustom(mock.url, { reasoningEffort: "off" }), "expand", "修复登录", {
       timeoutMs: 2000,
     })
     assert.equal(result.text, "请修复登录问题。")
@@ -111,7 +111,7 @@ test("rejects a length-truncated answer and does not fall back after a model alr
   })
   try {
     await assert.rejects(
-      requestCustomText(baseCustom(mock.url, { reasoningEffort: "" }), "polish", "草稿", { timeoutMs: 2000 }),
+      requestCustomText(baseCustom(mock.url, { reasoningEffort: "off" }), "polish", "草稿", { timeoutMs: 2000 }),
       (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "TRUNCATED",
     )
   } finally {
@@ -127,14 +127,14 @@ test("surfaces sanitized HTTP failures and timeouts", async () => {
   })
   try {
     await assert.rejects(
-      requestCustomText(baseCustom(`${mock.url}/gateway/v1`, { reasoningEffort: "" }), "polish", "草稿", {
+      requestCustomText(baseCustom(`${mock.url}/gateway/v1`, { reasoningEffort: "off" }), "polish", "草稿", {
         timeoutMs: 1000,
       }),
       (error: unknown) =>
         error instanceof Error && /HTTP 429/.test(error.message) && !error.message.includes("\n") && error.message.length < 320,
     )
     await assert.rejects(
-      requestCustomText(baseCustom(`${mock.url}/slow/v1`, { reasoningEffort: "" }), "polish", "草稿", {
+      requestCustomText(baseCustom(`${mock.url}/slow/v1`, { reasoningEffort: "off" }), "polish", "草稿", {
         timeoutMs: 60,
       }),
       (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "TIMEOUT",

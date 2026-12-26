@@ -32,11 +32,25 @@ const USAGE_RANGES: UsageRange[] = ["today", "last7", "last30", "all"]
 const USAGE_LABELS: Record<UsageRange, string> = { today: "今日", last7: "近 7 天", last30: "近 30 天", all: "全部" }
 
 type Mode = "current" | "custom"
+type ReasoningEffort = "off" | "low" | "medium" | "high"
+const EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort; label: string }> = [
+  { value: "off", label: "关闭" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+]
+const EFFORT_TRIGGER_KEY = "prompt-polish-effort-trigger"
+
+function normalizeEffort(value: unknown): ReasoningEffort {
+  if (typeof value !== "string") return "off"
+  const effort = value.trim().toLowerCase()
+  return effort === "low" || effort === "medium" || effort === "high" ? effort : "off"
+}
 
 interface CustomSettings {
   url: string
   model: string
-  reasoningEffort: string
+  reasoningEffort: ReasoningEffort
 }
 
 interface UsageSummary {
@@ -96,7 +110,7 @@ interface SlotScopeProps {
 const DEFAULT_SETTINGS: Settings = {
   action: "polish",
   mode: "current",
-  custom: { url: "", model: "", reasoningEffort: "" },
+  custom: { url: "", model: "", reasoningEffort: "off" },
 }
 
 function cloneSettings(value: Settings): Settings {
@@ -122,7 +136,7 @@ function normalizeSettings(value: unknown): Settings {
     custom: {
       url: text(customRaw.url),
       model: text(customRaw.model),
-      reasoningEffort: text(customRaw.reasoningEffort),
+      reasoningEffort: normalizeEffort(customRaw.reasoningEffort),
     },
   }
 }
@@ -253,7 +267,6 @@ export default plugin.defineWindow((ctx) => {
 
   const urlEditor = ctx.CreateEditor("")
   const modelEditor = ctx.CreateEditor("")
-  const effortEditor = ctx.CreateEditor("")
   const apiKeyEditor = ctx.CreateEditor("")
 
   let phase: Phase = idle()
@@ -280,7 +293,6 @@ export default plugin.defineWindow((ctx) => {
     settingsError = ""
     setEditor(urlEditor, next.custom.url)
     setEditor(modelEditor, next.custom.model)
-    setEditor(effortEditor, next.custom.reasoningEffort)
     changed.Fire()
     paintButton()
   }
@@ -292,7 +304,7 @@ export default plugin.defineWindow((ctx) => {
       custom: {
         url: urlEditor.Text(),
         model: modelEditor.Text(),
-        reasoningEffort: effortEditor.Text(),
+        reasoningEffort: draft.custom.reasoningEffort,
       },
     })
   }
@@ -1080,6 +1092,27 @@ beginWatch()
     }
   }
 
+  async function openEffortMenu(busy: boolean): Promise<void> {
+    if (busy) return
+    const picked = await Menu.OpenAsync({
+      anchorKey: EFFORT_TRIGGER_KEY,
+      label: "推理强度",
+      align: "end",
+      minWidth: 128,
+      items: EFFORT_OPTIONS.map((option) => ({
+        id: option.value,
+        title: option.label,
+        checked: draft.custom.reasoningEffort === option.value,
+      })),
+    })
+    const effort = EFFORT_OPTIONS.find((option) => option.value === picked)?.value
+    if (effort && effort !== draft.custom.reasoningEffort) {
+      draft.custom.reasoningEffort = effort
+      actionError = ""
+      changed.Fire()
+    }
+  }
+
   async function openUsageRangeMenu(busy: boolean): Promise<void> {
     if (busy) return
     const picked = await Menu.OpenAsync({
@@ -1139,7 +1172,7 @@ beginWatch()
         ? "已配置，留空保持不变"
         : keychainAvailable
           ? "sk-…（保存后写入系统钥匙串）"
-          : API_KEY_ENV_NAME
+          : "请使用环境变量"
     const usageDescription = usageError
       ? `读取失败：${usageError}`
       : `输入 ${formatCount(usage.inputTokens)} · 输出 ${formatCount(usage.outputTokens)}${usage.estimated ? " · 含估算" : ""}`
@@ -1199,6 +1232,18 @@ beginWatch()
               }),
             ),
             ui.settingsRow(
+              { id: "prompt-polish-api-key", title: "API Key", description: keychainText },
+              ui.field({
+                editor: apiKeyEditor,
+                label: "API Key",
+                placeholder: keyPlaceholder,
+                secure: true,
+                w: 320,
+                disabled: busy || !keychainAvailable,
+                clearable: apiKeyEditor.Text().length > 0,
+              }),
+            ),
+            ui.settingsRow(
               { id: "prompt-polish-model", title: "模型 ID", description: "该端点支持的模型标识。" },
               ui.field({
                 editor: modelEditor,
@@ -1211,27 +1256,13 @@ beginWatch()
               }),
             ),
             ui.settingsRow(
-              { id: "prompt-polish-effort", title: "推理强度", description: "作为 reasoning_effort 发送，留空使用服务默认值。" },
-              ui.field({
-                editor: effortEditor,
+              { id: "prompt-polish-effort", title: "推理强度", description: "作为 reasoning_effort 发送。" },
+              inlineSelect(view, {
+                key: EFFORT_TRIGGER_KEY,
                 label: "推理强度",
-                placeholder: "low / medium / high / …",
-                mono: true,
-                w: 320,
+                value: EFFORT_OPTIONS.find((option) => option.value === draft.custom.reasoningEffort)?.label ?? "关闭",
                 disabled: busy,
-                clearable: effortEditor.Text().length > 0,
-              }),
-            ),
-            ui.settingsRow(
-              { id: "prompt-polish-api-key", title: "API Key", description: keychainText },
-              ui.field({
-                editor: apiKeyEditor,
-                label: "API Key",
-                placeholder: keyPlaceholder,
-                secure: true,
-                w: 320,
-                disabled: busy || !keychainAvailable,
-                clearable: apiKeyEditor.Text().length > 0,
+                onPress: () => openEffortMenu(busy),
               }),
             ),
           ])
@@ -1306,7 +1337,6 @@ beginWatch()
       const editorVersions = [
         urlEditor.Version(),
         modelEditor.Version(),
-        effortEditor.Version(),
         apiKeyEditor.Version(),
       ].join(":")
       return view.Memo(
@@ -1321,6 +1351,7 @@ beginWatch()
           saved ? "saved" : "defaults",
           draft.action,
           draft.mode,
+          draft.custom.reasoningEffort,
           actionError,
           settingsError,
           apiKeySet ? "key" : "no-key",

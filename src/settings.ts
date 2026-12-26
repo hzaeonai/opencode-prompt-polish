@@ -6,6 +6,20 @@ export type Action = (typeof ACTIONS)[number]
 export const MODES = ["current", "custom"] as const
 export type Mode = (typeof MODES)[number]
 
+export const REASONING_EFFORTS = ["off", "low", "medium", "high"] as const
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
+
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return value === "off" || value === "low" || value === "medium" || value === "high"
+}
+
+/** Normalize legacy/free-form values to the shared four-level selector; empty/default/unknown -> off. */
+export function normalizeReasoningEffort(value: unknown): ReasoningEffort {
+  if (typeof value !== "string") return "off"
+  const effort = value.trim().toLowerCase()
+  return isReasoningEffort(effort) ? effort : "off"
+}
+
 export const API_KEY_ENV_NAME = "OPENCODE_PROMPT_POLISH_API_KEY"
 export const API_KEY_MAX_LENGTH = 2560
 
@@ -14,8 +28,8 @@ export interface CustomSettings {
   url: string
   /** Model ID sent in the request body. */
   model: string
-  /** Optional provider-specific reasoning_effort; empty follows the endpoint default. */
-  reasoningEffort: string
+  /** Optional provider-specific reasoning_effort; off omits the field. */
+  reasoningEffort: ReasoningEffort
 }
 
 export interface PluginSettings {
@@ -40,7 +54,7 @@ export const DEFAULT_SETTINGS: PluginSettings = Object.freeze({
   custom: Object.freeze({
     url: "",
     model: "",
-    reasoningEffort: "",
+    reasoningEffort: "off",
   }),
 })
 
@@ -69,7 +83,7 @@ export function normalizeSettings(value: unknown): PluginSettings {
     custom: {
       url: clean(custom.url, 2048),
       model: clean(custom.model, 256),
-      reasoningEffort: clean(custom.reasoningEffort, 64),
+      reasoningEffort: normalizeReasoningEffort(custom.reasoningEffort),
     },
   }
 }
@@ -116,7 +130,7 @@ export function validateCustomSettings(custom: CustomSettings): string {
     return "模型 URL 不要包含用户名或密码，请改用 API Key。"
   }
   if (hasControlCharacter(custom.model)) return "模型 ID 不能包含控制字符。"
-  if (hasControlCharacter(custom.reasoningEffort)) return "推理强度不能包含换行或控制字符。"
+  if (!isReasoningEffort(custom.reasoningEffort)) return "推理强度无效。"
   return ""
 }
 

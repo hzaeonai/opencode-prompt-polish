@@ -9,7 +9,7 @@ OpenCode Desktop 提示词润色插件（当前仅桌面端）：在输入框模
 - **5 秒撤回**：结果写回后按钮换成描边撤回图标，按绝对时间在 5 秒内渐淡；点击立即恢复润色前的草稿，到期自动回到星芒。窗口内手动编辑不会取消撤回，点击撤回仍会恢复原始快照；发送、排队或切换路由会结束窗口。
 - **失败不毁稿**：空结果、超长结果、超时、上游错误或受保护内容被改动时，不写回输入框并显示原生 Toast。
 - **默认跟随当前输入框**：使用原生 `experimental.generate.text`，模型、variant（推理强度）来自当前输入框选择，不切换会话模型，不写会话历史。
-- **自定义端点与统一密钥安全**：可填写 OpenAI 兼容 URL、模型 ID、可选 `reasoning_effort`。API Key 由桌面端写入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存中持有；不写入插件存储、日志或 RPC 返回值。钥匙串不可用时使用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 的请求只允许 HTTPS 或本机回环 HTTP，且不跟随重定向。与 `opencode-auto-title` 采用同一套方案。
+- **自定义端点与统一密钥安全**：可填写 OpenAI 兼容 URL、模型 ID，并用原生下拉选择推理强度（关闭 / 低 / 中 / 高，对应省略或发送 `reasoning_effort`）。API Key 由桌面端写入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存中持有；不写入插件存储、日志或 RPC 返回值。钥匙串不可用时使用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 的请求只允许 HTTPS 或本机回环 HTTP，且不跟随重定向。与 `opencode-auto-title` 采用同一套方案。
 - **模型消耗统计**：设置页按本机时间展示「今日 / 近 7 天 / 近 30 天 / 全部」的模型调用次数（成功/失败）与输入/输出/总 Token。自定义端点优先采用响应返回的 `usage`；原生 `generate.text` 不暴露 usage 时按字符估算并标注「含估算」。只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
 - **原生设置页**：`设置 → 提示词润色`；或输入 `/prompt-polish` 打开。
 
@@ -80,7 +80,8 @@ ln -s "$PWD" "$HOME/.config/opencode/plugins/opencode-prompt-polish"
 - **点击动作**：润色 / 扩写。
 - **模型来源**
   - `当前模型`（默认）：跟随当前输入框的 provider、model 和 variant，复用 OpenCode 已配置的供应商、认证、URL 和推理变体。
-  - `自定义`：请求走 OpenAI 兼容 `POST .../chat/completions`，支持 URL、模型 ID、推理强度和 API Key 环境变量名。
+  - `自定义`：请求走 OpenAI 兼容 `POST .../chat/completions`，支持 URL、模型 ID、推理强度下拉与系统钥匙串 API Key。
+- **推理强度**：原生下拉「关闭 / 低 / 中 / 高」；关闭不发送 `reasoning_effort`，其余发送对应 `low` / `medium` / `high`；旧配置的自由文本会归一化，无法识别时回退为「关闭」。
 - **API Key**：桌面端安全输入框；保存时写入系统钥匙串并同步到服务端内存，输入框随即清空。留空保持已有 Key；无 Key 时不发送 `Authorization`。系统钥匙串不可用时改用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`（需存在于运行 OpenCode Server 的进程中）。旧版设置里的 `apiKeyEnv` 字段会被忽略并在下次保存时移除。
 - **模型消耗**：选择统计区间查看调用次数与 Token。今日/近 7 天/近 30 天按本机日界线滚动汇总，全部为安装以来的累计值。
 - **恢复默认**：删除界面保存的覆盖值，回到 `opencode.json(c)` 的 `options` 默认值。
@@ -98,7 +99,7 @@ ln -s "$PWD" "$HOME/.config/opencode/plugins/opencode-prompt-polish"
         "custom": {
           "url": "",
           "model": "",
-          "reasoningEffort": ""
+          "reasoningEffort": "off"
         }
       }
     }

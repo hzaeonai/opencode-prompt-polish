@@ -48,6 +48,9 @@ test("normalizes valid options, drops legacy key fields, and falls back from inv
     },
   })
   assert.deepEqual(normalizeSettings({ action: "other", mode: 1, custom: "no" }), DEFAULT_SETTINGS)
+  assert.equal(normalizeSettings({ custom: { ...custom, reasoningEffort: " HIGH " } }).custom.reasoningEffort, "high")
+  assert.equal(normalizeSettings({ custom: { ...custom, reasoningEffort: "minimal" } }).custom.reasoningEffort, "off")
+  assert.equal(normalizeSettings({ custom: { ...custom, reasoningEffort: "default" } }).custom.reasoningEffort, "off")
   assert.deepEqual(normalizeSettings(null), DEFAULT_SETTINGS)
 })
 
@@ -60,15 +63,11 @@ test("custom validation catches missing fields, bad schemes and credentials embe
     /不要包含用户名或密码/,
   )
   assert.match(validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://example.com/v1" }), /模型 ID/)
-  assert.match(
-    validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://example.com/v1", model: "m", reasoningEffort: "high\nx" }),
-    /控制字符/,
-  )
   assert.equal(
     validateCustomSettings({
       url: "http://127.0.0.1:8080/v1",
       model: "local-model",
-      reasoningEffort: "",
+      reasoningEffort: "off",
     }),
     "",
   )
@@ -163,7 +162,7 @@ test("invalid custom updates are rejected without overwriting saved settings", a
     custom: {
       url: "https://gateway.example/v1",
       model: "m1",
-      reasoningEffort: "",
+      reasoningEffort: "off",
     },
   }
   assert.equal((await backend.updateSettings(valid)).ok, true)
