@@ -21,7 +21,6 @@ const RPC_ID = "opencode-prompt-polish"
 const SETTINGS_PAGE_ID = "prompt-polish"
 const DRAFT_LIMIT = 12000
 const ACK_TIMEOUT_MS = 1500
-const MIN_LOADING_MS = 600
 const WATCH_STEP_SECONDS = 0.05
 const REQUEST_RPC_TIMEOUT_SECONDS = 95
 
@@ -216,7 +215,6 @@ export default plugin.defineWindow((ctx) => {
   let watchTimer: number | null = null
   let watchActive = false
   let loadingRendered = false
-  let loadingShownAt = 0
   let loadingWaiters: Array<() => void> = []
   let idleRendered = false
   let phaseAt = 0
@@ -330,7 +328,6 @@ export default plugin.defineWindow((ctx) => {
     watchToken += 1
     watchActive = false
     loadingRendered = false
-    loadingShownAt = 0
     idleRendered = false
     releaseLoadingWaiters()
   }
@@ -344,7 +341,6 @@ export default plugin.defineWindow((ctx) => {
   function markLoadingRendered(): void {
     if (loadingRendered) return
     loadingRendered = true
-    loadingShownAt = Date.now()
     releaseLoadingWaiters()
   }
 
@@ -549,7 +545,6 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const attempt = ++attemptSequence
-    const startedAt = Date.now()
     const initialAction = settings?.action ?? "polish"
     const current = phase
     if (current.kind !== "idle") return
@@ -629,20 +624,6 @@ export default plugin.defineWindow((ctx) => {
       if (!result.json.ok) throw new Error(result.json.error || `${actionLabel(action)}失败`)
       const after = result.json.text
       if (typeof after !== "string" || !after.trim()) throw new Error("模型没有返回可用内容。")
-
-      // Keep the icon-only spinner on screen briefly even when the model answers almost instantly.
-      const shownAt = loadingShownAt || startedAt
-      const remainingLoading = MIN_LOADING_MS - (Date.now() - shownAt)
-      if (remainingLoading > 0) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, remainingLoading)
-        })
-      }
-      if (phase.kind !== "requesting" || phase.attempt !== attempt) return
-      if (!scopeIsActive(scope)) {
-        resetInteraction()
-        return
-      }
 
       if (Composer.Text() !== before) {
         phase = idle()
