@@ -14,7 +14,7 @@
 | 工作目录 | 用途 | 命令 | 来源/验证状态 | 前置条件/副作用 |
 |---|---|---|---|---|
 | 仓库根 | 安装依赖 | `npm install` | `package.json` / 已执行 | 网络、写 `node_modules` |
-| 仓库根 | 定向验证 | `npm test` | 已执行，42 项通过 | 仅本地测试，会起临时 HTTP 服务 |
+| 仓库根 | 定向验证 | `npm test` | 已执行，53 项通过 | 仅本地测试，会起临时 HTTP 服务 |
 | 仓库根 | 类型检查 | `npm run typecheck` | 已执行 | `tsc --noEmit` 与 GUI 配置 |
 | 仓库根 | 合并前检查 | `npm run check` | 已执行 | 仅为类型检查和单测，不含真实 Desktop 交互 |
 

@@ -72,11 +72,17 @@ export interface BackendContext {
   }
 }
 
+/** How long a keyless 401 waits for a hot-reloaded GUI to restore the server's memory-only key. */
+export const KEY_RECOVERY_TIMEOUT_MS = 1800
+const KEY_RECOVERY_POLL_MS = 50
+
 export interface BackendDependencies {
   timeoutMs?: number
   fetch?: typeof fetch
   env?: Record<string, string | undefined>
   now?: () => number
+  /** Override only for deterministic tests; production waits up to 1.8 seconds. */
+  keyRecoveryTimeoutMs?: number
 }
 
 interface ModelHooks {
@@ -115,6 +121,7 @@ export class PromptPolishBackend {
   private readonly fetchImpl: typeof fetch | undefined
   private readonly env: Record<string, string | undefined> | undefined
   private readonly now: () => number
+  private readonly keyRecoveryTimeoutMs: number
   private runtimeApiKey = ""
   private usageCache: UsageStore | undefined
   private usageWrite: Promise<void> = Promise.resolve()
@@ -126,6 +133,7 @@ export class PromptPolishBackend {
     this.fetchImpl = dependencies.fetch
     this.env = dependencies.env
     this.now = dependencies.now ?? Date.now
+    this.keyRecoveryTimeoutMs = dependencies.keyRecoveryTimeoutMs ?? KEY_RECOVERY_TIMEOUT_MS
   }
 
   baseSettings(): PluginSettings {
@@ -309,6 +317,19 @@ export class PromptPolishBackend {
     }
   }
 
+  /** Wait briefly for setApiKey (e.g. GUI reconnect/on-demand resync) without delaying keyed calls. */
+  private async waitForActiveApiKey(timeoutMs: number, signal?: AbortSignal): Promise<string> {
+    const deadline = Date.now() + timeoutMs
+    while (!signal?.aborted) {
+      const key = this.activeApiKey()
+      if (key) return key
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return ""
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(KEY_RECOVERY_POLL_MS, remaining)))
+    }
+    return ""
+  }
+
   private async customRefine(
     action: Action,
     text: string,
@@ -319,12 +340,24 @@ export class PromptPolishBackend {
     const invalid = validateCustomSettings(settings.custom)
     if (invalid) throw new PromptPolishError(invalid, "INVALID_CUSTOM_SETTINGS")
     hooks.onInvoke()
-    const response = await requestCustomText(settings.custom, action, text, {
+    const sentKey = this.activeApiKey()
+    const requestOptions = {
       timeoutMs: this.timeoutMs,
       signal,
       fetch: this.fetchImpl,
-      apiKey: this.activeApiKey(),
-    })
+    }
+    let response: Awaited<ReturnType<typeof requestCustomText>>
+    try {
+      response = await requestCustomText(settings.custom, action, text, { ...requestOptions, apiKey: sentKey })
+    } catch (error) {
+      // A hot-reloaded server VM loses its memory-only key before the GUI resyncs it. Only a
+      // keyless attempt may wait for recovery, and it retries at most once; keyed calls never wait.
+      if (sentKey || !(error instanceof PromptPolishError) || error.status !== 401) throw error
+      const recoveredKey = await this.waitForActiveApiKey(this.keyRecoveryTimeoutMs, signal)
+      if (signal?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
+      if (!recoveredKey) throw error
+      response = await requestCustomText(settings.custom, action, text, { ...requestOptions, apiKey: recoveredKey })
+    }
     hooks.onUsage(response.usage)
     return {
       text: normalizeRewrite(response.text, text, action),

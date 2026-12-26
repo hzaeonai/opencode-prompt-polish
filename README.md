@@ -9,7 +9,7 @@ OpenCode Desktop 提示词润色插件（当前仅桌面端）：在输入框模
 - **5 秒撤回**：结果写回后按钮换成描边撤回图标，按绝对时间在 5 秒内渐淡；点击立即恢复润色前的草稿，到期自动回到星芒。窗口内手动编辑不会取消撤回，点击撤回仍会恢复原始快照；发送、排队或切换路由会结束窗口。
 - **失败不毁稿**：空结果、超长结果、超时、上游错误或受保护内容被改动时，不写回输入框并显示原生 Toast。
 - **默认跟随当前输入框**：使用原生 `experimental.generate.text`，模型、variant（推理强度）来自当前输入框选择，不切换会话模型，不写会话历史。
-- **自定义端点与统一密钥安全**：可填写 OpenAI 兼容 URL、模型 ID，并用原生下拉选择推理强度（关闭 / 低 / 中 / 高，对应省略或发送 `reasoning_effort`）。API Key 由桌面端写入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存中持有；OpenCode 热重载服务端时桌面端会在重连时立即同步并约每秒自动重新同步内存 Key，不写入插件存储、日志或 RPC 返回值；上游错误展示前会隐藏已配置 Key、Bearer 凭据及常见认证字段值。钥匙串不可用时使用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 的请求只允许 HTTPS 或本机回环 HTTP，且不跟随重定向。与 `opencode-auto-title` 采用同一套方案。
+- **自定义端点与统一密钥安全**：可填写 OpenAI 兼容 URL、模型 ID，并用原生下拉选择推理强度（关闭 / 低 / 中 / 高，对应省略或发送 `reasoning_effort`）。API Key 由桌面端写入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存中持有；上限为 2560 UTF-8 字节，服务端用 `Buffer.byteLength`、GUI 用纯 JS 计字节。OpenCode 热重载服务端时桌面端只在重连上线，或读取设置/发起自定义润色发现服务端缺 Key 时按需同步一次，不再每秒轮询盲发；不写入插件存储、日志或 RPC 返回值。上游错误展示前会隐藏已配置 Key、Bearer 凭据及常见认证字段值。钥匙串不可用时使用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 的请求只允许 HTTPS 或本机回环 HTTP，且不跟随重定向。与 `opencode-auto-title` 采用同一套方案。
 - **模型消耗统计**：设置页按本机时间展示「今日 / 近 7 天 / 近 30 天 / 全部」的模型调用次数（成功/失败）与输入/输出/总 Token。自定义端点优先采用响应返回的 `usage`；原生 `generate.text` 不暴露 usage 时按字符估算并标注「含估算」。只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
 - **原生设置页**：`设置 → 提示词润色`；或输入 `/prompt-polish` 打开。
 
@@ -117,7 +117,7 @@ ln -s "$PWD" "$HOME/.config/opencode/plugins/opencode-prompt-polish"
 - 请求发出后如果草稿已被手动修改，结果不会覆盖；模型返回与原文完全一致时不进入撤回态，只提示草稿保持不变。
 - 撤回窗口内只点击或聚焦输入框不会触发撤回或取消；手动编辑既不取消撤回也不延长窗口，点击撤回仍恢复润色前快照。到期始终按写回确认时刻 + 5 秒计算；发送、排队或切换路由会结束窗口。
 - 自定义处只支持 OpenAI 兼容 Chat Completions；Anthropic 原生协议或其他网关请配置成 OpenCode provider 后用当前模型模式。
-- API Key 通过系统钥匙串或 `OPENCODE_PROMPT_POLISH_API_KEY` 提供，由服务端内存读取并只发送给用户配置的端点；不保存明文、不写日志、不经 RPC 返回。带 Key 时远程端点只允许 `https://`，`http://` 仅限 `localhost`、`*.localhost`、`127.*`、`::1`；并禁止 HTTP 重定向。草稿本身会发送给所选模型供应商或自定义端点，请按正常对话数据的保密要求对待。
+- API Key 通过系统钥匙串或 `OPENCODE_PROMPT_POLISH_API_KEY` 提供，由服务端内存读取并只发送给用户配置的端点；不保存明文、不写日志、不经 RPC 返回。带 Key 时远程端点只允许 `https://`，`http://` 仅限 `localhost`、`*.localhost`、严格完整四段的 IPv4 回环 `127.0.0.0/8`（例如 `127.0.1.1`，拒绝 `127.evil.com`、`127.0.0.1.nip.io` 等前缀伪装域名与非法段）、`::1`；并禁止 HTTP 重定向。草稿本身会发送给所选模型供应商或自定义端点，请按正常对话数据的保密要求对待。
 - 消耗统计不参与模型路由或计费，也不会因保存失败影响润色；原生接口没有 usage 时数字为估算值，不是供应商账单。
 - `experimental.generate.text` 是 OpenCode 的实验接口，且只返回 `{ text }`，不提供独立 system role 或 finish reason；原生路线的最长输出由模型/供应商配置决定。自定义路线会拒绝 `finish_reason: "length"`。
 - 原生模型请求超时由 Server 端 90 秒保护；自定义请求默认 90 秒并支持取消信号。RPC 超时设为 95 秒。

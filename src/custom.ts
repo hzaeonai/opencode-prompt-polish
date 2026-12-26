@@ -204,6 +204,7 @@ export async function requestCustomText(
         throw new PromptPolishError(
           `自定义模型返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
           "UPSTREAM_HTTP",
+          response.status,
         )
       }
       let parsed: unknown

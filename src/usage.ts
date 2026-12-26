@@ -138,9 +138,11 @@ export function summarizeUsage(store: UsageStore, range: UsageRange, now: number
     bucket = store.totals
   } else {
     const cutoff = rangeCutoffKey(range, now)
+    const todayKey = localDateKey(now)
     bucket = emptyUsageBucket()
     for (const [key, day] of Object.entries(store.days)) {
-      if (key < cutoff) continue
+      // Clock rollback can leave future-dated buckets behind; bounded ranges end at today.
+      if (key < cutoff || key > todayKey) continue
       bucket = {
         requests: addCount(bucket.requests, day.requests),
         successes: addCount(bucket.successes, day.successes),

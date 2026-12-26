@@ -16,6 +16,8 @@ import {
   type Action,
   type Phase,
 } from "./state"
+import { canResyncKey, shouldSyncAfterRead, shouldSyncBeforeCustomRefine, shouldUploadKeychainSecret } from "./key-sync"
+import { utf8ByteLength } from "./utf8"
 
 const RPC_ID = "opencode-prompt-polish"
 const SETTINGS_PAGE_ID = "prompt-polish"
@@ -368,6 +370,12 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire()
         return
       }
+      // The same cached key was already applied by reconnect/on-demand sync or a previous read.
+      // Reading the settings page must not blindly resend credentials on every refresh.
+      if (!shouldUploadKeychainSecret(keychainKeySet, cachedApiKey, key)) {
+        changed.Fire()
+        return
+      }
       cachedApiKey = key
       apiKeyRevision += 1
       const res = await rpc<ApiKeyResponse>("setApiKey", { apiKey: key })
@@ -389,20 +397,34 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
-  const resyncKey = async () => {
+  // OpenCode hot reload can replace the server VM (clearing its memory-only key) while this GUI VM
+  // stays alive. Re-sync only on reconnect or an explicit on-demand trigger; never poll on a timer.
+  let resyncInFlight: { key: string; revision: number; promise: Promise<void> } | undefined
+  const resyncKey = (): Promise<void> => {
     const key = cachedApiKey
-    if (!key || !keychainKeySet || !Server.IsLive()) return
+    if (!canResyncKey(keychainKeySet, key, Server.IsLive())) return Promise.resolve()
     const revision = apiKeyRevision
-    try {
-      const res = await rpc<ApiKeyResponse>("setApiKey", { apiKey: key })
-      if (revision !== apiKeyRevision || cachedApiKey !== key) return
-      if (res.ok && res.json?.apiKeySet && !apiKeySet) {
-        apiKeySet = true
-        changed.Fire()
-      }
-    } catch {
-      // Retry on the next heartbeat after reconnect.
+    if (resyncInFlight && resyncInFlight.key === key && resyncInFlight.revision === revision) {
+      return resyncInFlight.promise
     }
+    // Reconnect and the on-demand read it triggers may race; coalesce the same key/revision to one RPC.
+    const entry = { key, revision, promise: Promise.resolve() }
+    resyncInFlight = entry
+    entry.promise = (async () => {
+      try {
+        const res = await rpc<ApiKeyResponse>("setApiKey", { apiKey: key })
+        if (revision !== apiKeyRevision || cachedApiKey !== key) return
+        if (res.ok && res.json?.apiKeySet && !apiKeySet) {
+          apiKeySet = true
+          changed.Fire()
+        }
+      } catch {
+        // The next reconnect or on-demand read retries; there is no background heartbeat.
+      } finally {
+        if (resyncInFlight === entry) resyncInFlight = undefined
+      }
+    })()
+    return entry.promise
   }
 
   async function loadUsage(range: UsageRange = usageRange): Promise<void> {
@@ -470,7 +492,10 @@ export default plugin.defineWindow((ctx) => {
       if (sequence !== loadSequence) return
       if (!res.ok || !res.json) throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
       if (!res.json.ok) throw new Error(res.json.error || "读取设置失败")
-      applySettings(res.json.settings, res.json.saved, res.json.apiKeySet === true)
+      const serverKeySet = res.json.apiKeySet === true
+      applySettings(res.json.settings, res.json.saved, serverKeySet)
+      // On-demand: a hot-reloaded server reports no key while this GUI still holds the keychain cache.
+      if (shouldSyncAfterRead(serverKeySet, keychainKeySet, cachedApiKey)) await resyncKey()
       await syncKeychainKey()
       await loadUsage(usageRange)
     } catch (error) {
@@ -736,7 +761,8 @@ beginWatch()
         throw new Error(settingsResponse.error ?? `RPC 请求失败（HTTP ${settingsResponse.status}）`)
       }
       if (!settingsResponse.json.ok) throw new Error(settingsResponse.json.error || "读取设置失败")
-      applySettings(settingsResponse.json.settings, settingsResponse.json.saved, settingsResponse.json.apiKeySet === true)
+      const serverKeySet = settingsResponse.json.apiKeySet === true
+      applySettings(settingsResponse.json.settings, settingsResponse.json.saved, serverKeySet)
       if (phase.kind !== "requesting" || phase.attempt !== attempt) {
         if ((phase as Phase).kind === "idle") paintButton()
         return
@@ -744,6 +770,22 @@ beginWatch()
       if (!scopeIsActive(scope)) {
         resetInteraction()
         return
+      }
+
+      // On-demand: getSettings says the hot-reloaded server lost its key, while this GUI still
+      // caches the keychain value. Sync once before deciding whether the custom call is keyless.
+      let syncedForAction = false
+      if (shouldSyncAfterRead(serverKeySet, keychainKeySet, cachedApiKey)) {
+        syncedForAction = true
+        await resyncKey()
+        if (phase.kind !== "requesting" || phase.attempt !== attempt) {
+          if ((phase as Phase).kind === "idle") paintButton()
+          return
+        }
+        if (!scopeIsActive(scope)) {
+          resetInteraction()
+          return
+        }
       }
 
       const latest = settings
@@ -754,6 +796,22 @@ beginWatch()
       if (phase.action !== action) {
         phase = requesting(action, attempt)
         paintButton()
+      }
+
+      // Custom mode must not knowingly send a keyless refine while the keychain cache still has a
+      // key. This is a second on-demand entry point (e.g. state changed after a failed read sync),
+      // capped to one sync attempt per click together with the getSettings trigger above.
+      if (!syncedForAction && shouldSyncBeforeCustomRefine(latest.mode, apiKeySet, cachedApiKey)) {
+        syncedForAction = true
+        await resyncKey()
+        if (phase.kind !== "requesting" || phase.attempt !== attempt) {
+          if ((phase as Phase).kind === "idle") paintButton()
+          return
+        }
+        if (!scopeIsActive(scope)) {
+          resetInteraction()
+          return
+        }
       }
 
       const refreshedText = Composer.Text()
@@ -954,7 +1012,7 @@ beginWatch()
         changed.Fire()
         return
       }
-      if (typedKey.length > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(typedKey)) {
+      if (utf8ByteLength(typedKey) > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(typedKey)) {
         actionError = "API Key 格式无效。"
         Toast.Error("无法保存 API Key", actionError)
         changed.Fire()
@@ -1420,13 +1478,15 @@ beginWatch()
       resetInteraction()
       return
     }
+    // Reconnect is the primary recovery trigger: restore the memory-only server key immediately.
+    void resyncKey()
     task.spawn(() => loadSettings())
   })
 
-  const keyHeartbeat = setInterval(() => {
-    void resyncKey()
-  }, 1000)
-  ctx.Disposing.Connect(() => clearInterval(keyHeartbeat))
+  ctx.Disposing.Connect(() => {
+    // Cancel the undo/loading observer so a disposed plugin can never call Composer.InsertText("").
+    stopWatch()
+  })
 
   task.spawn(async () => {
     await loadSettings()

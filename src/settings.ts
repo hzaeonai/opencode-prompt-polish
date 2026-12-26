@@ -21,7 +21,10 @@ export function normalizeReasoningEffort(value: unknown): ReasoningEffort {
 }
 
 export const API_KEY_ENV_NAME = "OPENCODE_PROMPT_POLISH_API_KEY"
+/** Official Secrets limit: 2560 UTF-8 bytes, not UTF-16 code units. */
 export const API_KEY_MAX_LENGTH = 2560
+/** Strict dotted-quad IPv4 loopback: every octet must be 0-255. */
+const LOOPBACK_IPV4 = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 
 export interface CustomSettings {
   /** OpenAI-compatible endpoint or base URL. */
@@ -94,7 +97,9 @@ function hasControlCharacter(value: string): boolean {
 
 /** Returns a user-facing error for an API key value, or "" when acceptable. Never echoes the value. */
 export function validateApiKey(value: string): string {
-  if (value.length > API_KEY_MAX_LENGTH) return `API Key 不能超过 ${API_KEY_MAX_LENGTH} 个字符。`
+  if (Buffer.byteLength(value, "utf8") > API_KEY_MAX_LENGTH) {
+    return `API Key 不能超过 ${API_KEY_MAX_LENGTH} 个 UTF-8 字节。`
+  }
   if (/[\r\n\u0000]/.test(value)) return "API Key 不能包含换行或空字节。"
   return ""
 }
@@ -110,7 +115,13 @@ export function apiKeyAllowedForUrl(rawUrl: string): boolean {
   if (url.protocol === "https:") return true
   if (url.protocol !== "http:") return false
   const host = url.hostname.toLowerCase()
-  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || host.startsWith("127.")
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    host === "[::1]" ||
+    LOOPBACK_IPV4.test(host)
+  )
 }
 
 /** Check the custom endpoint fields. Returns a Chinese user-facing error, or an empty string. */

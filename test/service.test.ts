@@ -260,6 +260,168 @@ test("empty, oversized, and invalid-action requests never reach the model", asyn
   assert.equal(calls, 0)
 })
 
+const customSuccess = (content = "请修复登录问题。", usage: Record<string, number> = { prompt_tokens: 321, completion_tokens: 45 }) =>
+  new Response(
+    JSON.stringify({ choices: [{ message: { content }, finish_reason: "stop" }], usage }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  )
+
+test("keyless custom 401 waits for hot-reload key recovery, retries once and records exactly one success", async () => {
+  const seenAuth: Array<string | undefined> = []
+  let backend: PromptPolishBackend
+  const fakeFetch = (async (_url: any, init: any) => {
+    seenAuth.push(init.headers.authorization)
+    if (seenAuth.length === 1) {
+      setTimeout(() => backend.setApiKey("recovered-secret"), 5)
+      return new Response(JSON.stringify({ error: { message: "missing api key after reload" } }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    return customSuccess()
+  }) as typeof fetch
+  backend = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 500 },
+  )
+  const result = await backend.refine({
+    text: "修一下登录",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.mode, "custom")
+  assert.equal(result.text, "请修复登录问题。")
+  assert.deepEqual(seenAuth, [undefined, "Bearer recovered-secret"])
+  // One logical call: the internal 401 retry is neither a second request statistic nor a failure.
+  const usage = await backend.getUsage("all")
+  assert.equal(usage.requests, 1)
+  assert.equal(usage.successes, 1)
+  assert.equal(usage.failures, 0)
+  assert.equal(usage.totalTokens, 366)
+  assert.equal(usage.estimated, false)
+})
+
+test("keyless custom 401 without recovery waits briefly once, fails once and never loops", async () => {
+  const seenAuth: Array<string | undefined> = []
+  const fakeFetch = (async (_url: any, init: any) => {
+    seenAuth.push(init.headers.authorization)
+    return new Response(JSON.stringify({ error: { message: "still missing key" } }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    })
+  }) as typeof fetch
+  const backend = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 35 },
+  )
+  const started = Date.now()
+  const result = await backend.refine({
+    text: "修一下登录",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  const elapsed = Date.now() - started
+  assert.equal(result.ok, false)
+  assert.equal(result.text, "")
+  assert.match(result.error, /HTTP 401/)
+  assert.deepEqual(seenAuth, [undefined])
+  assert.ok(elapsed >= 25, `expected a short recovery wait, got ${elapsed}ms`)
+  assert.ok(elapsed < 1000, `must not hang when key never recovers, got ${elapsed}ms`)
+  const usage = await backend.getUsage("all")
+  assert.equal(usage.requests, 1)
+  assert.equal(usage.successes, 0)
+  assert.equal(usage.failures, 1)
+})
+
+test("keyed custom 401 is not retried or delayed, and a failed recovered retry still counts only once", async () => {
+  const keyedAuth: Array<string | undefined> = []
+  const keyedFetch = (async (_url: any, init: any) => {
+    keyedAuth.push(init.headers.authorization)
+    return new Response(JSON.stringify({ error: { message: "invalid key" } }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    })
+  }) as typeof fetch
+  const keyed = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: keyedFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 5000 },
+  )
+  keyed.setApiKey("already-sent-secret")
+  const keyedStarted = Date.now()
+  const keyedResult = await keyed.refine({
+    text: "修一下登录",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  assert.equal(keyedResult.ok, false)
+  assert.match(keyedResult.error, /HTTP 401/)
+  assert.deepEqual(keyedAuth, ["Bearer already-sent-secret"])
+  assert.ok(Date.now() - keyedStarted < 1000, "a keyed 401 must not wait for key recovery")
+  const keyedUsage = await keyed.getUsage("all")
+  assert.equal(keyedUsage.requests, 1)
+  assert.equal(keyedUsage.failures, 1)
+
+  const retryAuth: Array<string | undefined> = []
+  let retried: PromptPolishBackend
+  const retryFetch = (async (_url: any, init: any) => {
+    retryAuth.push(init.headers.authorization)
+    if (retryAuth.length === 1) {
+      setTimeout(() => retried.setApiKey("recovered-secret"), 5)
+      return new Response(JSON.stringify({ error: { message: "missing key" } }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ error: { message: "upstream exploded" } }), {
+      status: 500,
+      headers: { "content-type": "application/json" },
+    })
+  }) as typeof fetch
+  retried = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: retryFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 500 },
+  )
+  const retryResult = await retried.refine({
+    text: "修一下登录",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  assert.equal(retryResult.ok, false)
+  assert.match(retryResult.error, /HTTP 500/)
+  assert.deepEqual(retryAuth, [undefined, "Bearer recovered-secret"])
+  const retryUsage = await retried.getUsage("all")
+  assert.equal(retryUsage.requests, 1)
+  assert.equal(retryUsage.successes, 0)
+  assert.equal(retryUsage.failures, 1)
+})
+
+test("keyless custom non-401 errors fail immediately without waiting or retrying", async () => {
+  let calls = 0
+  const fakeFetch = (async () => {
+    calls += 1
+    return new Response(JSON.stringify({ error: { message: "overloaded" } }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    })
+  }) as typeof fetch
+  const backend = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 5000 },
+  )
+  const started = Date.now()
+  const result = await backend.refine({
+    text: "修一下登录",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /HTTP 503/)
+  assert.equal(calls, 1)
+  assert.ok(Date.now() - started < 1000)
+  assert.equal((await backend.getUsage("all")).requests, 1)
+})
+
 test("saved storage overrides option defaults and corrupt values fall back safely", async () => {
   const storage = memoryStorage({ "settings:v1": { action: "expand", mode: "future-mode", custom: { url: 12 } } })
   const backend = new PromptPolishBackend({ options: normalizeSettings(customBase), storage })

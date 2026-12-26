@@ -2,11 +2,14 @@
 
 export class PromptPolishError extends Error {
   readonly code: string
+  /** Upstream HTTP status when the failure came from a non-2xx custom-model response. */
+  readonly status?: number
 
-  constructor(message: string, code = "FAILED") {
+  constructor(message: string, code = "FAILED", status?: number) {
     super(message)
     this.name = "PromptPolishError"
     this.code = code
+    if (status !== undefined) this.status = status
   }
 }
 
