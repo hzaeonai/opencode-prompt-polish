@@ -1,0 +1,33 @@
+{
+  "name": "opencode-prompt-polish",
+  "version": "0.1.0",
+  "description": "Desktop OpenCode plugin: polish or expand a composer draft in place, with a five-second undo.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui",
+    "locales",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p gui/tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "@types/node": "^24.10.0",
+    "typescript": "^5.9.3"
+  }
+}

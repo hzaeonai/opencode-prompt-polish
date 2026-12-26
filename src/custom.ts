@@ -1,0 +1,200 @@
+/** Server-side transport for an explicit OpenAI-compatible Chat Completions endpoint. */
+
+import { PromptPolishError, clipLine, describeError } from "./errors.ts"
+import { systemPrompt, userPrompt } from "./prompt.ts"
+import type { Action, CustomSettings } from "./settings.ts"
+
+export const REQUEST_TIMEOUT_MS = 90000
+
+export interface CustomRequestOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+  fetch?: typeof fetch
+  env?: Record<string, string | undefined>
+}
+
+/** Build the endpoint candidates without guessing provider APIs beyond Chat Completions. */
+export function customEndpointCandidates(raw: string): string[] {
+  let parsed: URL
+  try {
+    parsed = new URL(raw.trim())
+  } catch {
+    throw new PromptPolishError("模型 URL 格式不正确。", "INVALID_URL")
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new PromptPolishError("模型 URL 只支持 http:// 或 https://。", "INVALID_URL")
+  }
+  parsed.hash = ""
+  const pathname = parsed.pathname.replace(/\/+$/g, "")
+  const withPath = (next: string): string => {
+    const copy = new URL(parsed.toString())
+    copy.pathname = next || "/"
+    return copy.toString()
+  }
+
+  if (/\/chat\/completions$/i.test(pathname)) return [parsed.toString()]
+  if (/\/v\d+(?:\.\d+)?$/i.test(pathname)) return [withPath(`${pathname}/chat/completions`)]
+  if (!pathname) return [withPath("/v1/chat/completions"), withPath("/chat/completions")]
+  return [withPath(`${pathname}/chat/completions`), withPath(`${pathname}/v1/chat/completions`)]
+}
+
+function contentText(value: unknown): string {
+  if (typeof value === "string") return value
+  if (!Array.isArray(value)) return ""
+  const parts: string[] = []
+  for (const part of value) {
+    if (typeof part === "string") parts.push(part)
+    else if (part && typeof part === "object") {
+      const text = (part as Record<string, unknown>).text
+      if (typeof text === "string") parts.push(text)
+    }
+  }
+  return parts.join("")
+}
+
+/** Extract final text from one Chat Completions response. Never returns reasoning fields as the answer. */
+export function extractChatCompletion(data: unknown): string {
+  if (!data || typeof data !== "object") {
+    throw new PromptPolishError("自定义模型响应不是合法 JSON 对象。", "INVALID_RESPONSE")
+  }
+  const payload = data as Record<string, unknown>
+  const choices = Array.isArray(payload.choices) ? payload.choices : []
+  const choice = choices[0] as Record<string, unknown> | undefined
+  if (!choice) {
+    const detail = describeError((payload.error as unknown) ?? payload)
+    throw new PromptPolishError(`自定义模型没有返回可用结果${detail ? `：${detail}` : "。"}`, "INVALID_RESPONSE")
+  }
+  const finish = typeof choice.finish_reason === "string" ? choice.finish_reason : ""
+  if (finish === "length") {
+    throw new PromptPolishError("模型输出达到长度上限而被截断，已取消写回。请换用输出上限更大的模型或缩短草稿。", "TRUNCATED")
+  }
+  if (finish === "content_filter") {
+    throw new PromptPolishError("模型因内容策略没有完成输出，草稿保持不变。", "CONTENT_FILTER")
+  }
+  const message = choice.message && typeof choice.message === "object" ? (choice.message as Record<string, unknown>) : {}
+  const text = contentText(message.content) || contentText(choice.text)
+  if (!text.trim()) throw new PromptPolishError("自定义模型返回了空内容。", "EMPTY_OUTPUT")
+  return text
+}
+
+function upstreamDetail(body: string): string {
+  if (!body.trim()) return ""
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>
+    const nested = parsed.error ?? parsed
+    return clipLine(describeError(nested), 240)
+  } catch {
+    return clipLine(body, 240)
+  }
+}
+
+/**
+ * Run one custom rewrite. A single logical request is sent: alternate candidate URLs are tried
+ * only after a 404/405, before any model output exists.
+ */
+export async function requestCustomText(
+  custom: CustomSettings,
+  action: Action,
+  draft: string,
+  options: CustomRequestOptions = {},
+): Promise<string> {
+  const candidates = customEndpointCandidates(custom.url)
+  const env = options.env ?? process.env
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json",
+  }
+
+  if (custom.apiKeyEnv) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(custom.apiKeyEnv)) {
+      throw new PromptPolishError("API Key 环境变量名不合法。", "INVALID_ENV")
+    }
+    const key = env[custom.apiKeyEnv]
+    if (!key) {
+      throw new PromptPolishError(`环境变量 ${custom.apiKeyEnv} 未设置，无法读取自定义模型密钥。`, "MISSING_API_KEY")
+    }
+    headers.authorization = `Bearer ${key}`
+  }
+
+  const body: Record<string, unknown> = {
+    model: custom.model,
+    messages: [
+      { role: "system", content: systemPrompt(action) },
+      { role: "user", content: userPrompt(action, draft) },
+    ],
+    stream: false,
+  }
+  const effort = custom.reasoningEffort.trim()
+  if (effort && effort.toLowerCase() !== "default") body.reasoning_effort = effort
+
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
+  const runFetch = options.fetch ?? fetch
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  const parent = options.signal
+  const onAbort = () => controller.abort()
+  if (parent) {
+    if (parent.aborted) controller.abort()
+    else parent.addEventListener("abort", onAbort, { once: true })
+  }
+
+  let lastFallback: PromptPolishError | undefined
+  try {
+    for (let index = 0; index < candidates.length; index += 1) {
+      if (parent?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
+      let response: Response
+      try {
+        response = await runFetch(candidates[index], {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        })
+      } catch (error) {
+        if (timedOut) {
+          throw new PromptPolishError(`自定义模型请求超时（${Math.round(timeoutMs / 1000)} 秒）。`, "TIMEOUT")
+        }
+        if (parent?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
+        throw new PromptPolishError(`无法连接自定义模型：${describeError(error)}`, "NETWORK")
+      }
+
+      let rawBody = ""
+      try {
+        rawBody = await response.text()
+      } catch (error) {
+        if (timedOut) {
+          throw new PromptPolishError(`自定义模型请求超时（${Math.round(timeoutMs / 1000)} 秒）。`, "TIMEOUT")
+        }
+        if (parent?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
+        throw new PromptPolishError(`读取自定义模型响应失败：${describeError(error)}`, "NETWORK")
+      }
+
+      if ((response.status === 404 || response.status === 405) && index < candidates.length - 1) {
+        lastFallback = new PromptPolishError(`自定义模型返回 HTTP ${response.status}。`, "UPSTREAM_HTTP")
+        continue
+      }
+      if (!response.ok) {
+        const detail = upstreamDetail(rawBody)
+        throw new PromptPolishError(
+          `自定义模型返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
+          "UPSTREAM_HTTP",
+        )
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(rawBody)
+      } catch {
+        throw new PromptPolishError("自定义模型响应不是合法 JSON。", "INVALID_RESPONSE")
+      }
+      return extractChatCompletion(parsed)
+    }
+    throw lastFallback ?? new PromptPolishError("自定义模型没有可用端点。", "INVALID_URL")
+  } finally {
+    clearTimeout(timer)
+    parent?.removeEventListener("abort", onAbort)
+  }
+}
