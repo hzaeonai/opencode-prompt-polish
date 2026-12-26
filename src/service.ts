@@ -1,16 +1,32 @@
-/** Server half orchestration: settings persistence, model routing, and guarded rewrites. */
+/** Server half orchestration: settings, credential memory, model routing, guarded rewrites and local usage aggregates. */
 
 import { REQUEST_TIMEOUT_MS, requestCustomText } from "./custom.ts"
 import { PromptPolishError, describeError } from "./errors.ts"
 import { DRAFT_LIMIT, buildNativePrompt, codePointLength, normalizeRewrite } from "./prompt.ts"
 import {
+  API_KEY_ENV_NAME,
   SETTINGS_STORAGE_KEY,
   isAction,
   normalizeSettings,
+  validateApiKey,
   validateCustomSettings,
   validateSettings,
 } from "./settings.ts"
 import type { Action, Mode, PluginSettings, SettingsResult } from "./settings.ts"
+import {
+  USAGE_STORAGE_KEY,
+  emptyUsageStore,
+  estimateModelUsage,
+  isUsageRange,
+  normalizeUsageStore,
+  recordUsage,
+  summarizeUsage,
+  type ModelUsage,
+  type UsageCall,
+  type UsageRange,
+  type UsageStore,
+  type UsageSummary,
+} from "./usage.ts"
 
 export interface ModelSelection {
   providerID: string
@@ -60,6 +76,12 @@ export interface BackendDependencies {
   timeoutMs?: number
   fetch?: typeof fetch
   env?: Record<string, string | undefined>
+  now?: () => number
+}
+
+interface ModelHooks {
+  onInvoke: () => void
+  onUsage: (usage: ModelUsage) => void
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -92,6 +114,10 @@ export class PromptPolishBackend {
   private readonly timeoutMs: number
   private readonly fetchImpl: typeof fetch | undefined
   private readonly env: Record<string, string | undefined> | undefined
+  private readonly now: () => number
+  private runtimeApiKey = ""
+  private usageCache: UsageStore | undefined
+  private usageWrite: Promise<void> = Promise.resolve()
 
   constructor(ctx: BackendContext, dependencies: BackendDependencies = {}) {
     this.ctx = ctx
@@ -99,10 +125,31 @@ export class PromptPolishBackend {
     this.timeoutMs = dependencies.timeoutMs ?? REQUEST_TIMEOUT_MS
     this.fetchImpl = dependencies.fetch
     this.env = dependencies.env
+    this.now = dependencies.now ?? Date.now
   }
 
   baseSettings(): PluginSettings {
     return normalizeSettings(this.base)
+  }
+
+  private activeApiKey(): string {
+    if (this.runtimeApiKey) return this.runtimeApiKey
+    const env = this.env ?? process.env
+    return (env[API_KEY_ENV_NAME] ?? "").trim()
+  }
+
+  hasApiKey(): boolean {
+    return this.activeApiKey().length > 0
+  }
+
+  /** Keeps a key only in this server plugin instance's memory; it is never persisted or returned. */
+  setApiKey(value: unknown): { apiKeySet: boolean } {
+    if (typeof value !== "string") throw new PromptPolishError("API Key 格式无效。", "INVALID_API_KEY")
+    const raw = value.trim()
+    const invalid = validateApiKey(raw)
+    if (invalid) throw new PromptPolishError(invalid, "INVALID_API_KEY")
+    this.runtimeApiKey = raw
+    return { apiKeySet: this.hasApiKey() }
   }
 
   private async readStored(): Promise<PluginSettings | undefined> {
@@ -116,20 +163,23 @@ export class PromptPolishBackend {
   }
 
   async getSettings(): Promise<SettingsResult> {
+    const keyState = () => ({ apiKeySet: this.hasApiKey() })
     try {
       const stored = await this.readStored()
-      return { ok: true, settings: stored ?? this.baseSettings(), saved: stored !== undefined, error: "" }
+      return { ok: true, settings: stored ?? this.baseSettings(), saved: stored !== undefined, ...keyState(), error: "" }
     } catch (error) {
       return {
         ok: false,
         settings: this.baseSettings(),
         saved: false,
+        ...keyState(),
         error: `读取设置失败：${describeError(error)}`,
       }
     }
   }
 
   async updateSettings(value: unknown): Promise<SettingsResult> {
+    const keyState = () => ({ apiKeySet: this.hasApiKey() })
     const next = normalizeSettings(value)
     const invalid = validateSettings(next)
     if (invalid) {
@@ -139,11 +189,11 @@ export class PromptPolishBackend {
       } catch {
         // The validation error is the actionable message.
       }
-      return { ok: false, settings: current, saved: false, error: invalid }
+      return { ok: false, settings: current, saved: false, ...keyState(), error: invalid }
     }
     try {
       await this.ctx.storage.set(SETTINGS_STORAGE_KEY, next)
-      return { ok: true, settings: next, saved: true, error: "" }
+      return { ok: true, settings: next, saved: true, ...keyState(), error: "" }
     } catch (error) {
       let current = this.baseSettings()
       try {
@@ -151,14 +201,16 @@ export class PromptPolishBackend {
       } catch {
         // Report the write failure below.
       }
-      return { ok: false, settings: current, saved: false, error: `保存设置失败：${describeError(error)}` }
+      return { ok: false, settings: current, saved: false, ...keyState(), error: `保存设置失败：${describeError(error)}` }
     }
   }
 
   async resetSettings(): Promise<SettingsResult> {
+    const keyState = () => ({ apiKeySet: this.hasApiKey() })
+    this.runtimeApiKey = ""
     try {
       await this.ctx.storage.remove(SETTINGS_STORAGE_KEY)
-      return { ok: true, settings: this.baseSettings(), saved: false, error: "" }
+      return { ok: true, settings: this.baseSettings(), saved: false, ...keyState(), error: "" }
     } catch (error) {
       let current = this.baseSettings()
       try {
@@ -166,8 +218,46 @@ export class PromptPolishBackend {
       } catch {
         // Report the removal failure below.
       }
-      return { ok: false, settings: current, saved: false, error: `恢复默认设置失败：${describeError(error)}` }
+      return { ok: false, settings: current, saved: false, ...keyState(), error: `恢复默认设置失败：${describeError(error)}` }
     }
+  }
+
+  private async loadUsage(): Promise<UsageStore> {
+    if (this.usageCache) return this.usageCache
+    let next = emptyUsageStore()
+    try {
+      next = normalizeUsageStore(await this.ctx.storage.get(USAGE_STORAGE_KEY))
+    } catch {
+      // Usage accounting is best-effort and must never break polishing.
+    }
+    this.usageCache = next
+    return next
+  }
+
+  private persistUsage(store: UsageStore): Promise<void> {
+    const snapshot = JSON.parse(JSON.stringify(store)) as UsageStore
+    this.usageWrite = this.usageWrite
+      .catch(() => undefined)
+      .then(async () => {
+        await this.ctx.storage.set(USAGE_STORAGE_KEY, snapshot)
+      })
+    return this.usageWrite.catch(() => undefined)
+  }
+
+  private async recordUsage(call: UsageCall): Promise<void> {
+    try {
+      const store = await this.loadUsage()
+      const next = recordUsage(store, call)
+      this.usageCache = next
+      await this.persistUsage(next)
+    } catch {
+      // Keep polishing independent from statistics persistence.
+    }
+  }
+
+  async getUsage(range: unknown): Promise<UsageSummary> {
+    const selected: UsageRange = isUsageRange(range) ? range : "today"
+    return summarizeUsage(await this.loadUsage(), selected, this.now())
   }
 
   private failure(action: Action, mode: Mode, error: unknown): RefineResult {
@@ -187,6 +277,7 @@ export class PromptPolishBackend {
     action: Action,
     text: string,
     selection: ModelSelection | undefined,
+    hooks: ModelHooks,
   ): Promise<{ text: string; providerID: string; modelID: string; variant: string }> {
     if (!selection) {
       throw new PromptPolishError("当前输入框没有可用的模型选择，请先选择模型或切换到自定义模式。", "MODEL_UNAVAILABLE")
@@ -199,14 +290,17 @@ export class PromptPolishBackend {
     const model = selection.variant
       ? { providerID: selection.providerID, id: selection.modelID, variant: selection.variant }
       : { providerID: selection.providerID, id: selection.modelID }
+    const prompt = buildNativePrompt(action, text)
+    hooks.onInvoke()
     const generated = await withTimeout(
       Promise.resolve().then(() => generate.call(owner, {
         model,
-        prompt: buildNativePrompt(action, text),
+        prompt,
       })),
       this.timeoutMs,
     )
     const raw = generated && typeof generated === "object" ? generated.text : undefined
+    hooks.onUsage(estimateModelUsage(prompt, typeof raw === "string" ? raw : ""))
     return {
       text: normalizeRewrite(raw, text, action),
       providerID: selection.providerID,
@@ -219,18 +313,21 @@ export class PromptPolishBackend {
     action: Action,
     text: string,
     settings: PluginSettings,
+    hooks: ModelHooks,
     signal?: AbortSignal,
   ): Promise<{ text: string; providerID: string; modelID: string; variant: string }> {
     const invalid = validateCustomSettings(settings.custom)
     if (invalid) throw new PromptPolishError(invalid, "INVALID_CUSTOM_SETTINGS")
-    const raw = await requestCustomText(settings.custom, action, text, {
+    hooks.onInvoke()
+    const response = await requestCustomText(settings.custom, action, text, {
       timeoutMs: this.timeoutMs,
       signal,
       fetch: this.fetchImpl,
-      env: this.env,
+      apiKey: this.activeApiKey(),
     })
+    hooks.onUsage(response.usage)
     return {
-      text: normalizeRewrite(raw, text, action),
+      text: normalizeRewrite(response.text, text, action),
       providerID: "custom",
       modelID: settings.custom.model,
       variant: settings.custom.reasoningEffort,
@@ -240,6 +337,16 @@ export class PromptPolishBackend {
   async refine(input: RefineInput, signal?: AbortSignal): Promise<RefineResult> {
     const action: Action = isAction(input?.action) ? input.action : "polish"
     let mode: Mode = "current"
+    let modelInvoked = false
+    let usage: ModelUsage | undefined
+    const hooks: ModelHooks = {
+      onInvoke: () => {
+        modelInvoked = true
+      },
+      onUsage: (value) => {
+        usage = value
+      },
+    }
     try {
       if (Array.isArray(input) || !input || typeof input !== "object") {
         throw new PromptPolishError("润色请求格式不正确。", "INVALID_INPUT")
@@ -256,10 +363,12 @@ export class PromptPolishBackend {
       mode = settings.mode
       const result =
         settings.mode === "custom"
-          ? await this.customRefine(action, text, settings, signal)
-          : await this.nativeRefine(action, text, selectionOf(input.selection))
+          ? await this.customRefine(action, text, settings, hooks, signal)
+          : await this.nativeRefine(action, text, selectionOf(input.selection), hooks)
+      if (modelInvoked) await this.recordUsage({ at: this.now(), ok: true, usage })
       return { ok: true, action, mode, ...result, error: "" }
     } catch (error) {
+      if (modelInvoked) await this.recordUsage({ at: this.now(), ok: false, usage })
       return this.failure(action, mode, error)
     }
   }

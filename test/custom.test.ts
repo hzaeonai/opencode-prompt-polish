@@ -28,7 +28,6 @@ const baseCustom = (url: string, overrides: Partial<CustomSettings> = {}): Custo
   url,
   model: "writer-model",
   reasoningEffort: "high",
-  apiKeyEnv: "",
   ...overrides,
 })
 
@@ -47,20 +46,21 @@ test("endpoint candidates preserve explicit endpoints and only try conventional 
   assert.throws(() => customEndpointCandidates("file:///tmp/model"), /http/)
 })
 
-test("sends one chat completion with separate system/user roles, optional effort, and env bearer auth", async () => {
+test("sends one chat completion with separate system/user roles, optional effort, explicit bearer auth and provider usage", async () => {
   const seen: Array<{ path: string; auth?: string; body: any }> = []
   const mock = await server((req, raw, res) => {
     const body = JSON.parse(raw)
     seen.push({ path: req.url ?? "", auth: req.headers.authorization, body })
     res.writeHead(200, { "content-type": "application/json" })
-    res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "请修复登录问题。" }, finish_reason: "stop" }] }))
+    res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "请修复登录问题。" }, finish_reason: "stop" }], usage: { prompt_tokens: 21, completion_tokens: 6 } }))
   })
   try {
-    const result = await requestCustomText(baseCustom(`${mock.url}/v1`, { apiKeyEnv: "TEST_POLISH_KEY" }), "polish", "修一下登录", {
-      env: { TEST_POLISH_KEY: "secret-token" },
+    const result = await requestCustomText(baseCustom(`${mock.url}/v1`), "polish", "修一下登录", {
+      apiKey: "secret-token",
       timeoutMs: 2000,
     })
-    assert.equal(result, "请修复登录问题。")
+    assert.equal(result.text, "请修复登录问题。")
+    assert.deepEqual(result.usage, { inputTokens: 21, outputTokens: 6, estimated: false })
     assert.equal(seen.length, 1)
     assert.equal(seen[0].path, "/v1/chat/completions")
     assert.equal(seen[0].auth, "Bearer secret-token")
@@ -94,10 +94,10 @@ test("omits empty/default effort and falls back from 404 to the conventional ver
   })
   try {
     const result = await requestCustomText(baseCustom(mock.url, { reasoningEffort: " DEFAULT " }), "expand", "修复登录", {
-      env: {},
       timeoutMs: 2000,
     })
-    assert.equal(result, "请修复登录问题。")
+    assert.equal(result.text, "请修复登录问题。")
+    assert.equal(result.usage.estimated, true)
     assert.deepEqual(paths, ["/v1/chat/completions", "/chat/completions"])
   } finally {
     await mock.close()
@@ -111,7 +111,7 @@ test("rejects a length-truncated answer and does not fall back after a model alr
   })
   try {
     await assert.rejects(
-      requestCustomText(baseCustom(mock.url, { reasoningEffort: "" }), "polish", "草稿", { timeoutMs: 2000, env: {} }),
+      requestCustomText(baseCustom(mock.url, { reasoningEffort: "" }), "polish", "草稿", { timeoutMs: 2000 }),
       (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "TRUNCATED",
     )
   } finally {
@@ -119,7 +119,7 @@ test("rejects a length-truncated answer and does not fall back after a model alr
   }
 })
 
-test("surfaces sanitized HTTP failures, missing env keys, and timeouts", async () => {
+test("surfaces sanitized HTTP failures and timeouts", async () => {
   const mock = await server((req, _raw, res) => {
     if (req.url?.includes("/slow/")) return
     res.writeHead(429, { "content-type": "application/json" })
@@ -129,21 +129,44 @@ test("surfaces sanitized HTTP failures, missing env keys, and timeouts", async (
     await assert.rejects(
       requestCustomText(baseCustom(`${mock.url}/gateway/v1`, { reasoningEffort: "" }), "polish", "草稿", {
         timeoutMs: 1000,
-        env: {},
       }),
       (error: unknown) =>
         error instanceof Error && /HTTP 429/.test(error.message) && !error.message.includes("\n") && error.message.length < 320,
     )
     await assert.rejects(
-      requestCustomText(baseCustom(`${mock.url}/v1`, { apiKeyEnv: "ABSENT_KEY" }), "polish", "草稿", { env: {}, timeoutMs: 1000 }),
-      (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "MISSING_API_KEY",
-    )
-    await assert.rejects(
       requestCustomText(baseCustom(`${mock.url}/slow/v1`, { reasoningEffort: "" }), "polish", "草稿", {
-        env: {},
         timeoutMs: 60,
       }),
       (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "TIMEOUT",
+    )
+  } finally {
+    await mock.close()
+  }
+})
+
+test("keys are forbidden over non-loopback HTTP and redirects are not followed", async () => {
+  let requests = 0
+  const mock = await server((_req, _raw, res) => {
+    requests += 1
+    res.writeHead(302, { location: "https://elsewhere.example/v1/chat/completions" })
+    res.end()
+  })
+  try {
+    const insecure = baseCustom("http://models.example/v1")
+    await assert.rejects(
+      requestCustomText(insecure, "polish", "草稿", { apiKey: "secret", timeoutMs: 1000 }),
+      (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "INSECURE_ENDPOINT",
+    )
+    assert.equal(requests, 0)
+    // Loopback HTTP is allowed, but a redirect carrying Bearer credentials must fail instead of following.
+    await assert.rejects(
+      requestCustomText(baseCustom(`${mock.url}/v1`), "polish", "草稿", { apiKey: "secret", timeoutMs: 1000 }),
+      /无法连接自定义模型/,
+    )
+    assert.equal(requests, 1)
+    await assert.rejects(
+      requestCustomText(baseCustom("https://models.example/v1"), "polish", "草稿", { apiKey: "bad\nkey", timeoutMs: 1000 }),
+      /换行或空字节/,
     )
   } finally {
     await mock.close()

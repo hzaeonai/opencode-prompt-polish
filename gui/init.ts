@@ -23,6 +23,13 @@ const DRAFT_LIMIT = 12000
 const ACK_TIMEOUT_MS = 1500
 const WATCH_STEP_SECONDS = 0.05
 const REQUEST_RPC_TIMEOUT_SECONDS = 95
+const API_KEY_SECRET = "custom_model_api_key"
+const API_KEY_MAX_LENGTH = 2560
+const API_KEY_ENV_NAME = "OPENCODE_PROMPT_POLISH_API_KEY"
+const USAGE_RANGE_KEY = "prompt-polish-usage-range"
+type UsageRange = "today" | "last7" | "last30" | "all"
+const USAGE_RANGES: UsageRange[] = ["today", "last7", "last30", "all"]
+const USAGE_LABELS: Record<UsageRange, string> = { today: "今日", last7: "近 7 天", last30: "近 30 天", all: "全部" }
 
 type Mode = "current" | "custom"
 
@@ -30,7 +37,18 @@ interface CustomSettings {
   url: string
   model: string
   reasoningEffort: string
-  apiKeyEnv: string
+}
+
+interface UsageSummary {
+  range: UsageRange
+  requests: number
+  successes: number
+  failures: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  estimatedRequests: number
+  estimated: boolean
 }
 
 interface Settings {
@@ -43,7 +61,12 @@ interface SettingsResponse {
   ok: boolean
   settings: Settings
   saved: boolean
+  apiKeySet: boolean
   error: string
+}
+
+interface ApiKeyResponse {
+  apiKeySet: boolean
 }
 
 interface RefineResponse {
@@ -73,7 +96,7 @@ interface SlotScopeProps {
 const DEFAULT_SETTINGS: Settings = {
   action: "polish",
   mode: "current",
-  custom: { url: "", model: "", reasoningEffort: "", apiKeyEnv: "" },
+  custom: { url: "", model: "", reasoningEffort: "" },
 }
 
 function cloneSettings(value: Settings): Settings {
@@ -84,7 +107,6 @@ function cloneSettings(value: Settings): Settings {
       url: value.custom.url,
       model: value.custom.model,
       reasoningEffort: value.custom.reasoningEffort,
-      apiKeyEnv: value.custom.apiKeyEnv,
     },
   }
 }
@@ -101,7 +123,6 @@ function normalizeSettings(value: unknown): Settings {
       url: text(customRaw.url),
       model: text(customRaw.model),
       reasoningEffort: text(customRaw.reasoningEffort),
-      apiKeyEnv: text(customRaw.apiKeyEnv),
     },
   }
 }
@@ -109,9 +130,6 @@ function normalizeSettings(value: unknown): Settings {
 function validationError(settings: Settings): string {
   if (settings.action !== "polish" && settings.action !== "expand") return "按钮动作无效。"
   if (settings.mode !== "current" && settings.mode !== "custom") return "模型来源无效。"
-  if (settings.custom.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.custom.apiKeyEnv)) {
-    return "API Key 环境变量名只能包含英文字母、数字和下划线，且不能以数字开头。"
-  }
   if (settings.mode !== "custom") return ""
   if (!settings.custom.url) return "自定义模式需要填写模型 URL。"
   if (!settings.custom.model) return "自定义模式需要填写模型 ID。"
@@ -119,7 +137,7 @@ function validationError(settings: Settings): string {
     return "模型 URL 只支持 http:// 或 https://，并需要填写主机地址。"
   }
   if (/^https?:\/\/[^/@\s]+@/.test(settings.custom.url)) {
-    return "模型 URL 不要包含用户名或密码，请改用 API Key 环境变量。"
+    return "模型 URL 不要包含用户名或密码，请改用 API Key。"
   }
   if (/\s/.test(settings.custom.model)) return "模型 ID 不能包含空白字符。"
   return ""
@@ -127,6 +145,14 @@ function validationError(settings: Settings): string {
 
 function customReady(settings: Settings): boolean {
   return validationError(settings) === ""
+}
+
+function formatCount(value: number): string {
+  return Math.max(0, Math.floor(value)).toLocaleString("en-US")
+}
+
+function emptyUsage(range: UsageRange): UsageSummary {
+  return { range, requests: 0, successes: 0, failures: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedRequests: 0, estimated: false }
 }
 
 function actionLabel(action: Action): string {
@@ -190,9 +216,22 @@ export default plugin.defineWindow((ctx) => {
   const Layout = ctx.GetService("Layout")
   const Toast = ctx.GetService("Toast")
   const Menu = ctx.GetService("Menu")
+  const Secrets = ctx.GetService("Secrets")
 
   const changed = ctx.CreateSignal()
   const buttonChanged = ctx.CreateSignal()
+
+  // OpenCode 2.6.7 caches the composer dock using host composer scope epochs; a plugin-only
+  // signal invalidates the slot surface but not that enclosing cache. Inserting an empty string is
+  // a content-preserving composer edit that bumps the host scope so the toolbar repaints now.
+  function paintButton(): void {
+    try {
+      Composer.InsertText("")
+    } catch {
+      // The signal still updates settings pages or older hosts without composer scope support.
+    }
+    buttonChanged.Fire()
+  }
 
   let settings: Settings | null = null
   let draft: Settings = normalizeSettings(cloneSettings(DEFAULT_SETTINGS))
@@ -203,11 +242,19 @@ export default plugin.defineWindow((ctx) => {
   let resetting = false
   let actionError = ""
   let loadSequence = 0
+  let apiKeySet = false
+  let keychainAvailable = false
+  let keychainKeySet = false
+  let usageRange: UsageRange = "today"
+  let usageSummary: UsageSummary = emptyUsage("today")
+  let usageLoading = false
+  let usageError = ""
+  let usageSequence = 0
 
   const urlEditor = ctx.CreateEditor("")
   const modelEditor = ctx.CreateEditor("")
   const effortEditor = ctx.CreateEditor("")
-  const apiKeyEnvEditor = ctx.CreateEditor("")
+  const apiKeyEditor = ctx.CreateEditor("")
 
   let phase: Phase = idle()
   let attemptSequence = 0
@@ -223,19 +270,19 @@ export default plugin.defineWindow((ctx) => {
     if (editor.Text() !== value) editor.SetText(value)
   }
 
-  function applySettings(value: Settings, savedFlag?: boolean): void {
+  function applySettings(value: Settings, savedFlag?: boolean, keySet?: boolean): void {
     const next = normalizeSettings(value)
     settings = cloneSettings(next)
     draft = normalizeSettings(next)
     if (savedFlag !== undefined) saved = savedFlag
+    if (keySet !== undefined) apiKeySet = keySet
     settingsStatus = "ready"
     settingsError = ""
     setEditor(urlEditor, next.custom.url)
     setEditor(modelEditor, next.custom.model)
     setEditor(effortEditor, next.custom.reasoningEffort)
-    setEditor(apiKeyEnvEditor, next.custom.apiKeyEnv)
     changed.Fire()
-    buttonChanged.Fire()
+    paintButton()
   }
 
   function formSettings(): Settings {
@@ -246,7 +293,6 @@ export default plugin.defineWindow((ctx) => {
         url: urlEditor.Text(),
         model: modelEditor.Text(),
         reasoningEffort: effortEditor.Text(),
-        apiKeyEnv: apiKeyEnvEditor.Text(),
       },
     })
   }
@@ -285,18 +331,102 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  async function syncKeychainKey(): Promise<void> {
+    let available = false
+    try {
+      available = Boolean(Secrets.Available())
+    } catch {
+      available = false
+    }
+    keychainAvailable = available
+    if (!available) {
+      keychainKeySet = false
+      changed.Fire()
+      return
+    }
+    try {
+      const secret = await Secrets.GetAsync(API_KEY_SECRET)
+      const key = typeof secret === "string" ? secret.trim() : ""
+      if (!key) {
+        keychainKeySet = false
+        changed.Fire()
+        return
+      }
+      const res = await rpc<ApiKeyResponse>("setApiKey", { apiKey: key })
+      if (!res.ok || !res.json) {
+        keychainKeySet = true
+        actionError = res.error ?? "系统钥匙串中的 API Key 未能同步到服务端。"
+        changed.Fire()
+        return
+      }
+      keychainKeySet = true
+      apiKeySet = res.json.apiKeySet === true
+    } catch {
+      keychainKeySet = false
+      actionError = "无法读取系统钥匙串中的 API Key。"
+    } finally {
+      changed.Fire()
+    }
+  }
+
+  async function loadUsage(range: UsageRange = usageRange): Promise<void> {
+    const sequence = ++usageSequence
+    usageRange = range
+    usageLoading = true
+    usageError = ""
+    changed.Fire()
+    if (!Server.IsLive()) {
+      if (sequence === usageSequence) {
+        usageLoading = false
+        usageSummary = emptyUsage(range)
+        usageError = "服务未连接"
+        changed.Fire()
+      }
+      return
+    }
+    try {
+      const res = await rpc<UsageSummary>("getUsage", { range })
+      if (sequence !== usageSequence) return
+      if (!res.ok || !res.json) throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
+      const n = (value: unknown): number =>
+        typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+      const raw = res.json
+      usageSummary = {
+        range,
+        requests: n(raw.requests),
+        successes: n(raw.successes),
+        failures: n(raw.failures),
+        inputTokens: n(raw.inputTokens),
+        outputTokens: n(raw.outputTokens),
+        totalTokens: n(raw.totalTokens),
+        estimatedRequests: n(raw.estimatedRequests),
+        estimated: raw.estimated === true,
+      }
+    } catch (error) {
+      if (sequence === usageSequence) {
+        usageError = errorText(error)
+        usageSummary = emptyUsage(range)
+      }
+    } finally {
+      if (sequence === usageSequence) {
+        usageLoading = false
+        changed.Fire()
+      }
+    }
+  }
+
   async function loadSettings(): Promise<void> {
     const sequence = ++loadSequence
     settingsStatus = "loading"
     settingsError = ""
     actionError = ""
     changed.Fire()
-    buttonChanged.Fire()
+    paintButton()
     if (!Server.IsLive()) {
       settingsStatus = "error"
       settingsError = "OpenCode 服务未连接，无法读取提示词润色设置。"
       changed.Fire()
-      buttonChanged.Fire()
+      paintButton()
       return
     }
     try {
@@ -304,13 +434,15 @@ export default plugin.defineWindow((ctx) => {
       if (sequence !== loadSequence) return
       if (!res.ok || !res.json) throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
       if (!res.json.ok) throw new Error(res.json.error || "读取设置失败")
-      applySettings(res.json.settings, res.json.saved)
+      applySettings(res.json.settings, res.json.saved, res.json.apiKeySet === true)
+      await syncKeychainKey()
+      await loadUsage(usageRange)
     } catch (error) {
       if (sequence !== loadSequence) return
       settingsStatus = "error"
       settingsError = errorText(error)
       changed.Fire()
-      buttonChanged.Fire()
+      paintButton()
     }
   }
 
@@ -376,7 +508,7 @@ export default plugin.defineWindow((ctx) => {
       armWatch(token)
       // Retry until renderButton has actually built the spinner; the first Fire may race with
       // the host frame in which the click arrived and must not leave the button looking idle.
-      if (!loadingRendered) buttonChanged.Fire()
+      if (!loadingRendered) paintButton()
       return
     }
     if (phase.kind === "applying") {
@@ -385,12 +517,12 @@ export default plugin.defineWindow((ctx) => {
         phase = next
         phaseAt = now
         armWatch(token)
-        buttonChanged.Fire()
+        paintButton()
       } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
         phase = idle()
         idleRendered = false
         armWatch(token)
-        buttonChanged.Fire()
+        paintButton()
         Toast.Error("未能写回输入框", "输入框没有接受这次文本更改，请点击输入框后重试。")
       } else {
         armWatch(token)
@@ -403,12 +535,12 @@ export default plugin.defineWindow((ctx) => {
         phase = next
         if (phase.kind === "idle") idleRendered = false
         armWatch(token)
-        buttonChanged.Fire()
+        paintButton()
       } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
         phase = idle()
         idleRendered = false
         armWatch(token)
-        buttonChanged.Fire()
+        paintButton()
         Toast.Error("未能撤回草稿", "输入框没有接受这次文本更改，请点击输入框后重试。")
       } else {
         armWatch(token)
@@ -421,11 +553,11 @@ export default plugin.defineWindow((ctx) => {
         phase = next
         if (phase.kind === "idle") idleRendered = false
         armWatch(token)
-        buttonChanged.Fire()
+        paintButton()
         return
       }
       armWatch(token)
-      buttonChanged.Fire()
+      paintButton()
       return
     }
     // Idle after expiry/reset: confirm the idle button actually rendered before retiring the timer.
@@ -434,7 +566,7 @@ export default plugin.defineWindow((ctx) => {
       return
     }
     armWatch(token)
-    buttonChanged.Fire()
+    paintButton()
   }
 
   function settleStaleUndo(now: number): boolean {
@@ -510,13 +642,13 @@ export default plugin.defineWindow((ctx) => {
     if (!next || next.kind !== "undoing") return
     phase = next
     phaseAt = Date.now()
-    buttonChanged.Fire()
+    paintButton()
     try {
       Composer.SetText(next.before)
     } catch (error) {
       if (phase === next) {
         phase = previous
-        buttonChanged.Fire()
+        paintButton()
         Toast.Error("撤回失败", errorText(error))
       }
     }
@@ -549,8 +681,8 @@ export default plugin.defineWindow((ctx) => {
     const current = phase
     if (current.kind !== "idle") return
     phase = requesting(initialAction, attempt)
-    beginWatch()
-    buttonChanged.Fire()
+beginWatch()
+    paintButton()
 
     let action: Action = initialAction
     try {
@@ -561,16 +693,16 @@ export default plugin.defineWindow((ctx) => {
       if (!isRequesting(attempt)) return
       const settingsResponse = await rpc<SettingsResponse>("getSettings", {})
       if (phase.kind !== "requesting" || phase.attempt !== attempt) {
-        if (phase.kind === "idle") buttonChanged.Fire()
+        if (phase.kind === "idle") paintButton()
         return
       }
       if (!settingsResponse.ok || !settingsResponse.json) {
         throw new Error(settingsResponse.error ?? `RPC 请求失败（HTTP ${settingsResponse.status}）`)
       }
       if (!settingsResponse.json.ok) throw new Error(settingsResponse.json.error || "读取设置失败")
-      applySettings(settingsResponse.json.settings, settingsResponse.json.saved)
+      applySettings(settingsResponse.json.settings, settingsResponse.json.saved, settingsResponse.json.apiKeySet === true)
       if (phase.kind !== "requesting" || phase.attempt !== attempt) {
-        if ((phase as Phase).kind === "idle") buttonChanged.Fire()
+        if ((phase as Phase).kind === "idle") paintButton()
         return
       }
       if (!scopeIsActive(scope)) {
@@ -585,7 +717,7 @@ export default plugin.defineWindow((ctx) => {
       action = latest.action
       if (phase.action !== action) {
         phase = requesting(action, attempt)
-        buttonChanged.Fire()
+        paintButton()
       }
 
       const refreshedText = Composer.Text()
@@ -593,12 +725,12 @@ export default plugin.defineWindow((ctx) => {
         before = refreshedText
         if (!before.trim()) {
           phase = idle()
-          buttonChanged.Fire()
+          paintButton()
           return
         }
         if (codePointLength(before) > DRAFT_LIMIT) {
           phase = idle()
-          buttonChanged.Fire()
+          paintButton()
           Toast.Info("草稿过长", `最多支持 ${DRAFT_LIMIT} 字，请缩短后再试。`)
           return
         }
@@ -611,7 +743,7 @@ export default plugin.defineWindow((ctx) => {
         REQUEST_RPC_TIMEOUT_SECONDS,
       )
       if (phase.kind !== "requesting" || phase.attempt !== attempt) {
-        if (phase.kind === "idle") buttonChanged.Fire()
+        if (phase.kind === "idle") paintButton()
         return
       }
       if (!scopeIsActive(scope)) {
@@ -624,29 +756,30 @@ export default plugin.defineWindow((ctx) => {
       if (!result.json.ok) throw new Error(result.json.error || `${actionLabel(action)}失败`)
       const after = result.json.text
       if (typeof after !== "string" || !after.trim()) throw new Error("模型没有返回可用内容。")
+      void loadUsage(usageRange)
 
       if (Composer.Text() !== before) {
         phase = idle()
-        buttonChanged.Fire()
+        paintButton()
         Toast.Info("草稿已变化", "结果没有写回，避免覆盖你刚刚的修改。")
         return
       }
       if (after === before) {
         phase = idle()
-        buttonChanged.Fire()
+        paintButton()
         Toast.Info("草稿保持不变", "模型认为当前表达已经清晰，没有给出改动。")
         return
       }
 
       phase = applying(result.json.action, attempt, before, after)
       phaseAt = Date.now()
-      buttonChanged.Fire()
+      paintButton()
       try {
         Composer.SetText(after)
       } catch (error) {
         if (phase.kind === "applying" && phase.attempt === attempt) {
           phase = idle()
-          buttonChanged.Fire()
+          paintButton()
         }
         throw error
       }
@@ -655,7 +788,7 @@ export default plugin.defineWindow((ctx) => {
     } catch (error) {
       if (phase.kind !== "requesting" || phase.attempt !== attempt) return
       phase = idle()
-      buttonChanged.Fire()
+      paintButton()
       Toast.Error(`${actionLabel(action)}失败`, errorText(error))
     }
   }
@@ -730,7 +863,7 @@ export default plugin.defineWindow((ctx) => {
       const opacity = undo ? undoOpacity(displayPhase, now) : 1
       const label = undo ? "撤回润色" : `${actionLabel(settingsState?.action ?? "polish")}草稿`
       const onPress = view.Handler(async () => {
-        if (settleStaleUndo(Date.now())) buttonChanged.Fire()
+        if (settleStaleUndo(Date.now())) paintButton()
         if (phase.kind === "undo") return undoClick()
         // Return the Promise to the host so async handler redraws (loading, errors) commit;
         // the observation/fade ticker itself uses host setTimeout timers.
@@ -777,6 +910,21 @@ export default plugin.defineWindow((ctx) => {
       Toast.Error("无法保存", invalid)
       return
     }
+    const typedKey = apiKeyEditor.Text().trim()
+    if (typedKey) {
+      if (!keychainAvailable) {
+        actionError = `系统钥匙串不可用；请使用环境变量 ${API_KEY_ENV_NAME}。`
+        Toast.Error("无法保存 API Key", actionError)
+        changed.Fire()
+        return
+      }
+      if (typedKey.length > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(typedKey)) {
+        actionError = "API Key 格式无效。"
+        Toast.Error("无法保存 API Key", actionError)
+        changed.Fire()
+        return
+      }
+    }
     saving = true
     actionError = ""
     changed.Fire()
@@ -784,11 +932,29 @@ export default plugin.defineWindow((ctx) => {
       const res = await rpc<SettingsResponse>("updateSettings", { settings: next })
       if (!res.ok || !res.json) throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
       if (!res.json.ok) throw new Error(res.json.error || "保存失败")
-      applySettings(res.json.settings, true)
+      applySettings(res.json.settings, true, res.json.apiKeySet === true)
+      let savedKey = false
+      if (typedKey) {
+        try {
+          const stored = await Secrets.SetAsync(API_KEY_SECRET, typedKey)
+          if (!stored) throw new Error("无法写入系统钥匙串。")
+          const keyRes = await rpc<ApiKeyResponse>("setApiKey", { apiKey: typedKey })
+          if (!keyRes.ok || !keyRes.json) throw new Error(keyRes.error ?? "API Key 未能应用到服务端。")
+          keychainKeySet = true
+          apiKeySet = keyRes.json.apiKeySet === true
+          apiKeyEditor.SetText("")
+          savedKey = true
+        } catch (error) {
+          actionError = `设置已保存，但 API Key 未保存：${errorText(error)}`
+          Toast.Error("API Key 保存失败", actionError)
+          return
+        }
+      }
       Toast.Success(
         "设置已保存",
-        res.json.settings.mode === "custom" ? "按钮将使用自定义模型。" : "按钮将跟随输入框的当前模型与推理强度。",
+        savedKey ? "API Key 已存入系统钥匙串。" : next.mode === "custom" ? "自定义模型模式已生效。" : "输入框当前模型模式已生效。",
       )
+      void loadUsage(usageRange)
     } catch (error) {
       actionError = errorText(error)
       changed.Fire()
@@ -808,8 +974,34 @@ export default plugin.defineWindow((ctx) => {
       const res = await rpc<SettingsResponse>("resetSettings", {})
       if (!res.ok || !res.json) throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
       if (!res.json.ok) throw new Error(res.json.error || "恢复失败")
-      applySettings(res.json.settings, false)
-      Toast.Info("已恢复配置默认值", "界面保存的设置覆盖已移除。")
+      applySettings(res.json.settings, false, res.json.apiKeySet === true)
+      let cleanupError = ""
+      try {
+        const keyRes = await rpc<ApiKeyResponse>("setApiKey", { apiKey: "" })
+        if (!keyRes.ok || !keyRes.json) cleanupError = keyRes.error ?? "无法清除服务端 API Key。"
+        else apiKeySet = keyRes.json.apiKeySet === true
+      } catch (error) {
+        cleanupError = errorText(error)
+      }
+      const hadStoredKey = keychainKeySet
+      try {
+        if (keychainAvailable) {
+          const deleted = await Secrets.DeleteAsync(API_KEY_SECRET)
+          if (hadStoredKey && !deleted) cleanupError ||= "无法从系统钥匙串删除 API Key。"
+        } else if (hadStoredKey) {
+          cleanupError ||= "系统钥匙串不可用。"
+        }
+      } catch (error) {
+        cleanupError ||= errorText(error)
+      }
+      keychainKeySet = false
+      apiKeyEditor.SetText("")
+      if (cleanupError) {
+        actionError = `设置已恢复，但 API Key 清理失败：${cleanupError}`
+        Toast.Error("API Key 清理失败", actionError)
+      } else {
+        Toast.Info("已恢复默认设置", "配置覆盖、服务端内存与系统钥匙串中的 API Key 已移除。")
+      }
     } catch (error) {
       actionError = errorText(error)
       changed.Fire()
@@ -888,6 +1080,19 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  async function openUsageRangeMenu(busy: boolean): Promise<void> {
+    if (busy) return
+    const picked = await Menu.OpenAsync({
+      anchorKey: USAGE_RANGE_KEY,
+      label: "统计区间",
+      align: "end",
+      minWidth: 152,
+      items: USAGE_RANGES.map((range) => ({ id: range, title: USAGE_LABELS[range], checked: usageRange === range })),
+    })
+    const next = USAGE_RANGES.find((range) => range === picked)
+    if (next) await loadUsage(next)
+  }
+
   function renderSettings(view: View): UiNode {
     if (settingsStatus === "loading") {
       return ui.col({ w: "full", gap: 16 }, [
@@ -924,6 +1129,20 @@ export default plugin.defineWindow((ctx) => {
 
     const live = Server.IsLive()
     const busy = !live || saving || resetting
+    const usage = usageSummary
+    const keychainText = keychainAvailable
+      ? "可选；存入系统钥匙串，不写入插件存储或日志。"
+      : `可选；系统钥匙串不可用，请用环境变量 ${API_KEY_ENV_NAME}。`
+    const keyPlaceholder = keychainKeySet
+      ? "已存入钥匙串，留空保持不变"
+      : apiKeySet
+        ? "已配置，留空保持不变"
+        : keychainAvailable
+          ? "sk-…（保存后写入系统钥匙串）"
+          : API_KEY_ENV_NAME
+    const usageDescription = usageError
+      ? `读取失败：${usageError}`
+      : `输入 ${formatCount(usage.inputTokens)} · 输出 ${formatCount(usage.outputTokens)}${usage.estimated ? " · 含估算" : ""}`
     return ui.col({ w: "full", gap: 16 }, [
       !live
         ? ui.text("服务已离线，当前设置只读。", {
@@ -1004,19 +1223,49 @@ export default plugin.defineWindow((ctx) => {
               }),
             ),
             ui.settingsRow(
-              { id: "prompt-polish-key-env", title: "API Key 环境变量", description: "保存密钥的环境变量名，留空不发送鉴权。" },
+              { id: "prompt-polish-api-key", title: "API Key", description: keychainText },
               ui.field({
-                editor: apiKeyEnvEditor,
-                label: "API Key 环境变量名",
-                placeholder: "例如 OPENAI_API_KEY",
-                mono: true,
+                editor: apiKeyEditor,
+                label: "API Key",
+                placeholder: keyPlaceholder,
+                secure: true,
                 w: 320,
-                disabled: busy,
-                clearable: apiKeyEnvEditor.Text().length > 0,
+                disabled: busy || !keychainAvailable,
+                clearable: apiKeyEditor.Text().length > 0,
               }),
             ),
           ])
         : null,
+
+      ui.settingsList({ title: "模型消耗" }, [
+        ui.settingsRow(
+          { id: "prompt-polish-usage-range", title: "统计区间", description: "按本机时间汇总，不保存草稿或密钥。" },
+          inlineSelect(view, {
+            key: USAGE_RANGE_KEY,
+            label: "统计区间",
+            value: USAGE_LABELS[usageRange],
+            disabled: !live || usageLoading,
+            onPress: () => openUsageRangeMenu(!live || usageLoading),
+          }),
+        ),
+        ui.settingsRow(
+          {
+            id: "prompt-polish-usage-calls",
+            title: "模型调用",
+            description: `成功 ${formatCount(usage.successes)} 次 · 失败 ${formatCount(usage.failures)} 次`,
+          },
+          ui.text(`${formatCount(usage.requests)} 次`, { size: 13, weight: "medium", lineHeight: 20, color: "text-chrome" }),
+        ),
+        ui.settingsRow(
+          { id: "prompt-polish-usage-tokens", title: "Token 消耗", description: usageDescription },
+          ui.text(`${usage.estimated ? "≈ " : ""}${formatCount(usage.totalTokens)}`, {
+            size: 13,
+            weight: "medium",
+            lineHeight: 20,
+            color: "text-chrome",
+          }),
+        ),
+      ]),
 
       ui.row({ w: "full", gap: 8, align: "center", justify: "end" }, [
         ui.button({
@@ -1058,7 +1307,7 @@ export default plugin.defineWindow((ctx) => {
         urlEditor.Version(),
         modelEditor.Version(),
         effortEditor.Version(),
-        apiKeyEnvEditor.Version(),
+        apiKeyEditor.Version(),
       ].join(":")
       return view.Memo(
         "prompt-polish-settings",
@@ -1074,6 +1323,13 @@ export default plugin.defineWindow((ctx) => {
           draft.mode,
           actionError,
           settingsError,
+          apiKeySet ? "key" : "no-key",
+          keychainAvailable ? "keychain" : "no-keychain",
+          keychainKeySet ? "stored" : "empty",
+          usageRange,
+          String(usageLoading),
+          usageError,
+          `${usageSummary.requests}:${usageSummary.successes}:${usageSummary.failures}:${usageSummary.inputTokens}:${usageSummary.outputTokens}:${usageSummary.totalTokens}:${usageSummary.estimated}`,
         ].join("|"),
         () => renderSettings(view),
       )

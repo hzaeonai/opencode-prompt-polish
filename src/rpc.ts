@@ -26,9 +26,8 @@ const customSchema = {
     url: { type: "string" },
     model: { type: "string" },
     reasoningEffort: { type: "string" },
-    apiKeyEnv: { type: "string" },
   },
-  required: ["url", "model", "reasoningEffort", "apiKeyEnv"],
+  required: ["url", "model", "reasoningEffort"],
   additionalProperties: false,
 } as const
 
@@ -49,9 +48,49 @@ const settingsOutputSchema = {
     ok: { type: "boolean" },
     settings: settingsSchema,
     saved: { type: "boolean" },
+    apiKeySet: { type: "boolean" },
     error: { type: "string" },
   },
-  required: ["ok", "settings", "saved", "error"],
+  required: ["ok", "settings", "saved", "apiKeySet", "error"],
+  additionalProperties: false,
+} as const
+
+const apiKeyStateSchema = {
+  type: "object",
+  properties: { apiKeySet: { type: "boolean" } },
+  required: ["apiKeySet"],
+  additionalProperties: false,
+} as const
+
+const usageRangeSchema = {
+  type: "string",
+  enum: ["today", "last7", "last30", "all"],
+} as const
+
+const usageOutputSchema = {
+  type: "object",
+  properties: {
+    range: usageRangeSchema,
+    requests: { type: "integer", minimum: 0 },
+    successes: { type: "integer", minimum: 0 },
+    failures: { type: "integer", minimum: 0 },
+    inputTokens: { type: "integer", minimum: 0 },
+    outputTokens: { type: "integer", minimum: 0 },
+    totalTokens: { type: "integer", minimum: 0 },
+    estimatedRequests: { type: "integer", minimum: 0 },
+    estimated: { type: "boolean" },
+  },
+  required: [
+    "range",
+    "requests",
+    "successes",
+    "failures",
+    "inputTokens",
+    "outputTokens",
+    "totalTokens",
+    "estimatedRequests",
+    "estimated",
+  ],
   additionalProperties: false,
 } as const
 
@@ -85,6 +124,24 @@ export const PromptPolishRpc = Rpc.define({
     resetSettings: {
       input: emptyInput,
       output: settingsOutputSchema,
+    },
+    setApiKey: {
+      input: {
+        type: "object",
+        properties: { apiKey: { type: "string", maxLength: 2560 } },
+        required: ["apiKey"],
+        additionalProperties: false,
+      },
+      output: apiKeyStateSchema,
+    },
+    getUsage: {
+      input: {
+        type: "object",
+        properties: { range: usageRangeSchema },
+        required: ["range"],
+        additionalProperties: false,
+      },
+      output: usageOutputSchema,
     },
     refine: {
       input: {

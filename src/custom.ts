@@ -2,7 +2,9 @@
 
 import { PromptPolishError, clipLine, describeError } from "./errors.ts"
 import { systemPrompt, userPrompt } from "./prompt.ts"
+import { apiKeyAllowedForUrl, validateApiKey } from "./settings.ts"
 import type { Action, CustomSettings } from "./settings.ts"
+import { estimateModelUsage, type ModelUsage } from "./usage.ts"
 
 export const REQUEST_TIMEOUT_MS = 90000
 
@@ -10,7 +12,12 @@ export interface CustomRequestOptions {
   timeoutMs?: number
   signal?: AbortSignal
   fetch?: typeof fetch
-  env?: Record<string, string | undefined>
+  apiKey?: string
+}
+
+export interface CustomTextResult {
+  text: string
+  usage: ModelUsage
 }
 
 /** Build the endpoint candidates without guessing provider APIs beyond Chat Completions. */
@@ -77,6 +84,23 @@ export function extractChatCompletion(data: unknown): string {
   return text
 }
 
+function tokenCount(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined
+  return Math.floor(value)
+}
+
+/** Prefer actual provider usage; return undefined when either side is absent. */
+function providerUsage(data: unknown): ModelUsage | undefined {
+  if (!data || typeof data !== "object") return undefined
+  const usage = (data as Record<string, unknown>).usage
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined
+  const raw = usage as Record<string, unknown>
+  const input = tokenCount(raw.prompt_tokens ?? raw.input_tokens)
+  const output = tokenCount(raw.completion_tokens ?? raw.output_tokens)
+  if (input === undefined || output === undefined) return undefined
+  return { inputTokens: input, outputTokens: output, estimated: false }
+}
+
 function upstreamDetail(body: string): string {
   if (!body.trim()) return ""
   try {
@@ -97,31 +121,24 @@ export async function requestCustomText(
   action: Action,
   draft: string,
   options: CustomRequestOptions = {},
-): Promise<string> {
+): Promise<CustomTextResult> {
   const candidates = customEndpointCandidates(custom.url)
-  const env = options.env ?? process.env
+  const apiKey = (options.apiKey ?? "").trim()
+  const keyError = apiKey ? validateApiKey(apiKey) : ""
+  if (keyError) throw new PromptPolishError(keyError, "INVALID_API_KEY")
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json",
   }
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`
 
-  if (custom.apiKeyEnv) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(custom.apiKeyEnv)) {
-      throw new PromptPolishError("API Key 环境变量名不合法。", "INVALID_ENV")
-    }
-    const key = env[custom.apiKeyEnv]
-    if (!key) {
-      throw new PromptPolishError(`环境变量 ${custom.apiKeyEnv} 未设置，无法读取自定义模型密钥。`, "MISSING_API_KEY")
-    }
-    headers.authorization = `Bearer ${key}`
-  }
-
+  const messages = [
+    { role: "system", content: systemPrompt(action) },
+    { role: "user", content: userPrompt(action, draft) },
+  ]
   const body: Record<string, unknown> = {
     model: custom.model,
-    messages: [
-      { role: "system", content: systemPrompt(action) },
-      { role: "user", content: userPrompt(action, draft) },
-    ],
+    messages,
     stream: false,
   }
   const effort = custom.reasoningEffort.trim()
@@ -146,13 +163,17 @@ export async function requestCustomText(
   try {
     for (let index = 0; index < candidates.length; index += 1) {
       if (parent?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
+      if (apiKey && !apiKeyAllowedForUrl(candidates[index]!)) {
+        throw new PromptPolishError("已配置 API Key 时，自定义模型只允许 HTTPS 或本机回环 HTTP 地址。", "INSECURE_ENDPOINT")
+      }
       let response: Response
       try {
-        response = await runFetch(candidates[index], {
+        response = await runFetch(candidates[index]!, {
           method: "POST",
           headers,
           body: JSON.stringify(body),
           signal: controller.signal,
+          redirect: "error",
         })
       } catch (error) {
         if (timedOut) {
@@ -190,7 +211,14 @@ export async function requestCustomText(
       } catch {
         throw new PromptPolishError("自定义模型响应不是合法 JSON。", "INVALID_RESPONSE")
       }
-      return extractChatCompletion(parsed)
+      const text = extractChatCompletion(parsed)
+      const usage =
+        providerUsage(parsed) ??
+        estimateModelUsage(
+          messages.map((message) => message.content).join("\n"),
+          text,
+        )
+      return { text, usage }
     }
     throw lastFallback ?? new PromptPolishError("自定义模型没有可用端点。", "INVALID_URL")
   } finally {

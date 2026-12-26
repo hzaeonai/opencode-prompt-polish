@@ -13,6 +13,8 @@ export default Plugin.define({
       getSettings: async () => backend.getSettings(),
       updateSettings: async (input) => backend.updateSettings((input as { settings: unknown }).settings),
       resetSettings: async () => backend.resetSettings(),
+      setApiKey: async (input) => backend.setApiKey((input as { apiKey: unknown }).apiKey),
+      getUsage: async (input) => backend.getUsage((input as { range: unknown }).range),
       refine: async (input, context) => backend.refine(input as RefineInput, context.signal),
     })
     return () => registration.dispose()

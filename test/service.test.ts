@@ -27,7 +27,6 @@ const customBase = {
     url: "https://gateway.example/v1",
     model: "writer-model",
     reasoningEffort: "medium",
-    apiKeyEnv: "",
   },
 }
 
@@ -194,7 +193,7 @@ test("custom mode rejects incomplete settings before making any request", async 
   let fetched = false
   const backend = new PromptPolishBackend(
     {
-      options: { action: "polish", mode: "custom", custom: { url: "https://gateway.example/v1", model: "", reasoningEffort: "", apiKeyEnv: "" } },
+      options: { action: "polish", mode: "custom", custom: { url: "https://gateway.example/v1", model: "", reasoningEffort: "" } },
       storage: memoryStorage(),
     },
     {

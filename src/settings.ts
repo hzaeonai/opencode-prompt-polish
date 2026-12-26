@@ -1,10 +1,13 @@
-/** Plugin settings: normalization, validation, and RPC-safe snapshots. */
+/** Plugin settings: normalization, validation, and credential policy. */
 
 export const ACTIONS = ["polish", "expand"] as const
 export type Action = (typeof ACTIONS)[number]
 
 export const MODES = ["current", "custom"] as const
 export type Mode = (typeof MODES)[number]
+
+export const API_KEY_ENV_NAME = "OPENCODE_PROMPT_POLISH_API_KEY"
+export const API_KEY_MAX_LENGTH = 2560
 
 export interface CustomSettings {
   /** OpenAI-compatible endpoint or base URL. */
@@ -13,8 +16,6 @@ export interface CustomSettings {
   model: string
   /** Optional provider-specific reasoning_effort; empty follows the endpoint default. */
   reasoningEffort: string
-  /** Optional environment variable name holding a bearer token; never the token itself. */
-  apiKeyEnv: string
 }
 
 export interface PluginSettings {
@@ -27,6 +28,7 @@ export interface SettingsResult {
   ok: boolean
   settings: PluginSettings
   saved: boolean
+  apiKeySet: boolean
   error: string
 }
 
@@ -39,7 +41,6 @@ export const DEFAULT_SETTINGS: PluginSettings = Object.freeze({
     url: "",
     model: "",
     reasoningEffort: "",
-    apiKeyEnv: "",
   }),
 })
 
@@ -55,7 +56,7 @@ function clean(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : ""
 }
 
-/** Lenient normalization for config-file defaults and persisted records. */
+/** Lenient normalization for config-file defaults and persisted records. Legacy apiKeyEnv is dropped. */
 export function normalizeSettings(value: unknown): PluginSettings {
   const input = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
   const custom =
@@ -69,13 +70,33 @@ export function normalizeSettings(value: unknown): PluginSettings {
       url: clean(custom.url, 2048),
       model: clean(custom.model, 256),
       reasoningEffort: clean(custom.reasoningEffort, 64),
-      apiKeyEnv: clean(custom.apiKeyEnv, 128),
     },
   }
 }
 
 function hasControlCharacter(value: string): boolean {
   return /[\u0000-\u001f\u007f]/.test(value)
+}
+
+/** Returns a user-facing error for an API key value, or "" when acceptable. Never echoes the value. */
+export function validateApiKey(value: string): string {
+  if (value.length > API_KEY_MAX_LENGTH) return `API Key 不能超过 ${API_KEY_MAX_LENGTH} 个字符。`
+  if (/[\r\n\u0000]/.test(value)) return "API Key 不能包含换行或空字节。"
+  return ""
+}
+
+/** A configured key may only travel over HTTPS or to a loopback HTTP endpoint. */
+export function apiKeyAllowedForUrl(rawUrl: string): boolean {
+  let url: URL
+  try {
+    url = new URL(rawUrl.trim())
+  } catch {
+    return false
+  }
+  if (url.protocol === "https:") return true
+  if (url.protocol !== "http:") return false
+  const host = url.hostname.toLowerCase()
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || host.startsWith("127.")
 }
 
 /** Check the custom endpoint fields. Returns a Chinese user-facing error, or an empty string. */
@@ -92,13 +113,10 @@ export function validateCustomSettings(custom: CustomSettings): string {
     return "模型 URL 只支持 http:// 或 https://。"
   }
   if (parsed.username || parsed.password) {
-    return "模型 URL 不要包含用户名或密码，请改用 API Key 环境变量。"
+    return "模型 URL 不要包含用户名或密码，请改用 API Key。"
   }
   if (hasControlCharacter(custom.model)) return "模型 ID 不能包含控制字符。"
   if (hasControlCharacter(custom.reasoningEffort)) return "推理强度不能包含换行或控制字符。"
-  if (custom.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(custom.apiKeyEnv)) {
-    return "API Key 环境变量名只能包含英文字母、数字和下划线，且不能以数字开头。"
-  }
   return ""
 }
 
@@ -107,9 +125,6 @@ export function validateSettings(settings: PluginSettings): string {
   if (!isAction(settings.action)) return "按钮动作无效。"
   if (!isMode(settings.mode)) return "模型来源无效。"
   if (settings.mode === "custom") return validateCustomSettings(settings.custom)
-  if (settings.custom.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.custom.apiKeyEnv)) {
-    return "API Key 环境变量名只能包含英文字母、数字和下划线，且不能以数字开头。"
-  }
   return ""
 }
 

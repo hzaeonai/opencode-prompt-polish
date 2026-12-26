@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  API_KEY_ENV_NAME,
   DEFAULT_SETTINGS,
   SETTINGS_STORAGE_KEY,
+  apiKeyAllowedForUrl,
   customReady,
   normalizeSettings,
+  validateApiKey,
   validateCustomSettings,
   validateSettings,
 } from "../src/settings.ts"
@@ -31,59 +34,71 @@ const custom = {
   url: " https://gateway.example/v1 ",
   model: " deepseek-chat ",
   reasoningEffort: " high ",
-  apiKeyEnv: " CUSTOM_MODEL_KEY ",
+  apiKeyEnv: "LEGACY_ENV_NAME",
 }
 
-test("normalizes valid options and falls back from invalid fields", () => {
-  assert.deepEqual(
-    normalizeSettings({ action: "expand", mode: "custom", custom }),
-    {
-      action: "expand",
-      mode: "custom",
-      custom: {
-        url: "https://gateway.example/v1",
-        model: "deepseek-chat",
-        reasoningEffort: "high",
-        apiKeyEnv: "CUSTOM_MODEL_KEY",
-      },
+test("normalizes valid options, drops legacy key fields, and falls back from invalid fields", () => {
+  assert.deepEqual(normalizeSettings({ action: "expand", mode: "custom", custom }), {
+    action: "expand",
+    mode: "custom",
+    custom: {
+      url: "https://gateway.example/v1",
+      model: "deepseek-chat",
+      reasoningEffort: "high",
     },
-  )
+  })
   assert.deepEqual(normalizeSettings({ action: "other", mode: 1, custom: "no" }), DEFAULT_SETTINGS)
   assert.deepEqual(normalizeSettings(null), DEFAULT_SETTINGS)
 })
 
-test("custom validation catches missing fields, bad schemes, credentials in URL, and bad env names", () => {
+test("custom validation catches missing fields, bad schemes and credentials embedded in URL", () => {
   assert.match(validateCustomSettings({ ...DEFAULT_SETTINGS.custom }), /模型 URL/)
   assert.match(validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "ftp://example.com", model: "m" }), /http/)
   assert.match(validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "not a url", model: "m" }), /URL 格式/)
-  assert.match(validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://u:p@example.com/v1", model: "m" }), /不要包含用户名或密码/)
+  assert.match(
+    validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://u:p@example.com/v1", model: "m" }),
+    /不要包含用户名或密码/,
+  )
   assert.match(validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://example.com/v1" }), /模型 ID/)
   assert.match(
     validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://example.com/v1", model: "m", reasoningEffort: "high\nx" }),
     /控制字符/,
   )
-  assert.match(
-    validateCustomSettings({ ...DEFAULT_SETTINGS.custom, url: "https://example.com/v1", model: "m", apiKeyEnv: "1BAD" }),
-    /环境变量名/,
+  assert.equal(
+    validateCustomSettings({
+      url: "http://127.0.0.1:8080/v1",
+      model: "local-model",
+      reasoningEffort: "",
+    }),
+    "",
   )
-  assert.equal(validateCustomSettings({
-    url: "http://127.0.0.1:8080/v1",
-    model: "local-model",
-    reasoningEffort: "",
-    apiKeyEnv: "",
-  }), "")
   assert.equal(customReady({ action: "polish", mode: "current", custom: { ...DEFAULT_SETTINGS.custom } }), true)
   assert.equal(customReady({ action: "polish", mode: "custom", custom: { ...DEFAULT_SETTINGS.custom } }), false)
 })
 
-test("settings default to config options, save overrides to plugin storage, and reset cleanly", async () => {
+test("API key policy allows HTTPS or loopback HTTP only and rejects control characters", () => {
+  assert.equal(apiKeyAllowedForUrl("https://models.example/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://127.0.0.1:11434/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://localhost:8080/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://[::1]:8080/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://models.example/v1"), false)
+  assert.equal(apiKeyAllowedForUrl("file:///tmp/model"), false)
+  assert.equal(apiKeyAllowedForUrl("not a url"), false)
+  assert.equal(validateApiKey("a".repeat(2560)), "")
+  assert.match(validateApiKey("a".repeat(2561)), /2560/)
+  assert.match(validateApiKey("secret\nkey"), /换行或空字节/)
+  assert.match(validateApiKey("secret\0key"), /换行或空字节/)
+})
+
+test("settings default to config options, save overrides without keys, and reset cleanly", async () => {
   const storage = memoryStorage()
-  const configured = normalizeSettings({ action: "expand", mode: "custom", custom: { ...custom, apiKeyEnv: "" } })
+  const configured = normalizeSettings({ action: "expand", mode: "custom", custom })
   const backend = new PromptPolishBackend({ options: configured, storage })
 
   const initial = await backend.getSettings()
   assert.equal(initial.ok, true)
   assert.equal(initial.saved, false)
+  assert.equal(initial.apiKeySet, false)
   assert.deepEqual(initial.settings, configured)
 
   const next = {
@@ -93,12 +108,12 @@ test("settings default to config options, save overrides to plugin storage, and 
       url: "https://gateway.example/v1/chat/completions",
       model: "writer-model",
       reasoningEffort: "medium",
-      apiKeyEnv: "WRITER_KEY",
     },
   }
   const updated = await backend.updateSettings(next)
-  assert.deepEqual(updated, { ok: true, settings: next, saved: true, error: "" })
+  assert.deepEqual(updated, { ok: true, settings: next, saved: true, apiKeySet: false, error: "" })
   assert.deepEqual(storage.data.get(SETTINGS_STORAGE_KEY), next)
+  assert.equal(JSON.stringify(storage.data).includes("secret"), false)
 
   const otherProcess = new PromptPolishBackend({ options: configured, storage })
   assert.deepEqual((await otherProcess.getSettings()).settings, next)
@@ -108,6 +123,35 @@ test("settings default to config options, save overrides to plugin storage, and 
   assert.equal(reset.saved, false)
   assert.deepEqual(reset.settings, configured)
   assert.equal(storage.data.has(SETTINGS_STORAGE_KEY), false)
+})
+
+test("runtime API keys stay in memory, are never returned by settings RPC and survive stored settings", async () => {
+  const storage = memoryStorage()
+  const backend = new PromptPolishBackend({ options: {}, storage })
+  assert.deepEqual(backend.setApiKey("  runtime-secret  "), { apiKeySet: true })
+  assert.equal(JSON.stringify(storage.data).includes("runtime-secret"), false)
+  const settings = await backend.getSettings()
+  assert.equal(settings.apiKeySet, true)
+  assert.equal(JSON.stringify(settings).includes("runtime-secret"), false)
+  const updated = await backend.updateSettings(DEFAULT_SETTINGS)
+  assert.equal(updated.apiKeySet, true)
+  assert.equal(JSON.stringify(updated).includes("runtime-secret"), false)
+  assert.deepEqual(backend.setApiKey(""), { apiKeySet: false })
+  assert.throws(() => backend.setApiKey("bad\nkey"), /换行或空字节/)
+})
+
+test("environment fallback uses the unified variable name without echoing its value", async () => {
+  const backend = new PromptPolishBackend(
+    { options: {}, storage: memoryStorage() },
+    { env: { [API_KEY_ENV_NAME]: "env-secret" } },
+  )
+  const settings = await backend.getSettings()
+  assert.equal(settings.apiKeySet, true)
+  assert.equal(JSON.stringify(settings).includes("env-secret"), false)
+  assert.deepEqual(backend.setApiKey(""), { apiKeySet: true })
+  const runtimeWins = new PromptPolishBackend({ options: {}, storage: memoryStorage() }, { env: { [API_KEY_ENV_NAME]: "env" } })
+  runtimeWins.setApiKey("")
+  assert.equal(runtimeWins.hasApiKey(), true)
 })
 
 test("invalid custom updates are rejected without overwriting saved settings", async () => {
@@ -120,7 +164,6 @@ test("invalid custom updates are rejected without overwriting saved settings", a
       url: "https://gateway.example/v1",
       model: "m1",
       reasoningEffort: "",
-      apiKeyEnv: "",
     },
   }
   assert.equal((await backend.updateSettings(valid)).ok, true)
