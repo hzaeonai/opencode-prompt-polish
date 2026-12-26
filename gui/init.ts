@@ -216,6 +216,8 @@ export default plugin.defineWindow((ctx) => {
   let watchTimer: number | null = null
   let watchActive = false
   let loadingRendered = false
+  let loadingShownAt = 0
+  let loadingWaiters: Array<() => void> = []
   let idleRendered = false
   let phaseAt = 0
 
@@ -328,7 +330,29 @@ export default plugin.defineWindow((ctx) => {
     watchToken += 1
     watchActive = false
     loadingRendered = false
+    loadingShownAt = 0
     idleRendered = false
+    releaseLoadingWaiters()
+  }
+
+  function releaseLoadingWaiters(): void {
+    const waiters = loadingWaiters
+    loadingWaiters = []
+    for (const resolve of waiters) resolve()
+  }
+
+  function markLoadingRendered(): void {
+    if (loadingRendered) return
+    loadingRendered = true
+    loadingShownAt = Date.now()
+    releaseLoadingWaiters()
+  }
+
+  function waitForLoadingRendered(): Promise<void> {
+    if (loadingRendered) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      loadingWaiters.push(resolve)
+    })
   }
 
   function armWatch(token: number): void {
@@ -427,6 +451,7 @@ export default plugin.defineWindow((ctx) => {
     // Leave the active watch token alone: its next host-scheduled tick commits the idle frame.
     attemptSequence += 1
     phase = idle()
+    releaseLoadingWaiters()
   }
 
   function scopeFrom(props: SlotScopeProps): ComposerScope {
@@ -529,13 +554,15 @@ export default plugin.defineWindow((ctx) => {
     const current = phase
     if (current.kind !== "idle") return
     phase = requesting(initialAction, attempt)
-    buttonChanged.Fire()
     beginWatch()
+    buttonChanged.Fire()
 
     let action: Action = initialAction
     try {
-      // Let the host present one frame before starting RPC work so the loading state is visible.
-      await task.wait()
+      // Do not start any RPC until the host has actually built the loading spinner for this click.
+      // Waiting on the render confirmation (not only a clock tick) prevents a fast reply from
+      // replacing the idle icon straight with undo before a spinner frame ever existed.
+      await waitForLoadingRendered()
       if (!isRequesting(attempt)) return
       const settingsResponse = await rpc<SettingsResponse>("getSettings", {})
       if (phase.kind !== "requesting" || phase.attempt !== attempt) {
@@ -604,7 +631,8 @@ export default plugin.defineWindow((ctx) => {
       if (typeof after !== "string" || !after.trim()) throw new Error("模型没有返回可用内容。")
 
       // Keep the icon-only spinner on screen briefly even when the model answers almost instantly.
-      const remainingLoading = MIN_LOADING_MS - (Date.now() - startedAt)
+      const shownAt = loadingShownAt || startedAt
+      const remainingLoading = MIN_LOADING_MS - (Date.now() - shownAt)
       if (remainingLoading > 0) {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, remainingLoading)
@@ -687,7 +715,7 @@ export default plugin.defineWindow((ctx) => {
     ].join("|")
 
     return view.Memo("prompt-polish-button", version, () => {
-      if (watchActive && phase.kind === "requesting" && displayPhase.kind === "requesting") loadingRendered = true
+      if (watchActive && phase.kind === "requesting" && displayPhase.kind === "requesting") markLoadingRendered()
       if (watchActive && phase.kind === "idle" && displayPhase.kind === "idle") idleRendered = true
       const undo = isUndo(displayPhase)
       const locked = isLocked(displayPhase)
