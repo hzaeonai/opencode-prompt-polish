@@ -212,7 +212,9 @@ export default plugin.defineWindow((ctx) => {
   let phase: Phase = idle()
   let attemptSequence = 0
   let watchToken = 0
-  let watchTimer: TaskHandle | null = null
+  let watchTimer: number | null = null
+  let watchActive = false
+  let idleRendered = false
   let phaseAt = 0
 
   function setEditor(editor: Editor, value: string): void {
@@ -311,31 +313,36 @@ export default plugin.defineWindow((ctx) => {
   }
 
   /**
-   * One-shot host timer driving an active interaction. Each wake re-arms the next wake before
-   * Firing a redraw, so acknowledgement, the fade and wall-clock expiry keep advancing even when
-   * the window is otherwise idle. The handle is cleared on expiry/reset; a serial token ignores
-   * any callback from a canceled chain.
+   * Host `setTimeout` observer driven by the frame clock (the same timer API official plugins use
+   * for delayed UI redraws). Each wake re-arms before `Fire`; returning to idle keeps retrying
+   * until `renderButton` has actually rendered the idle button, so a missed wake cannot leave the
+   * undo icon on screen. The serial token ignores callbacks from a cancelled chain.
    */
   function stopWatch(): void {
     if (watchTimer !== null) {
-      task.cancel(watchTimer)
+      clearTimeout(watchTimer)
       watchTimer = null
     }
     watchToken += 1
+    watchActive = false
+    idleRendered = false
   }
 
   function armWatch(token: number): void {
     if (token !== watchToken || watchTimer !== null) return
-    const handle = task.delay(WATCH_STEP_SECONDS, () => {
-      if (token !== watchToken) return
-      watchTimer = null
-      tickWatch(token)
-    })
-    watchTimer = handle
+    watchTimer = setTimeout(
+      () => {
+        if (token !== watchToken) return
+        watchTimer = null
+        tickWatch(token)
+      },
+      Math.max(1, Math.round(WATCH_STEP_SECONDS * 1000)),
+    )
   }
 
   function beginWatch(): void {
     stopWatch()
+    watchActive = true
     armWatch(watchToken)
   }
 
@@ -354,8 +361,9 @@ export default plugin.defineWindow((ctx) => {
         armWatch(token)
         buttonChanged.Fire()
       } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
-        stopWatch()
         phase = idle()
+        idleRendered = false
+        armWatch(token)
         buttonChanged.Fire()
         Toast.Error("未能写回输入框", "输入框没有接受这次文本更改，请点击输入框后重试。")
       } else {
@@ -367,12 +375,13 @@ export default plugin.defineWindow((ctx) => {
       const next = onComposerText(phase, Composer.Text(), now)
       if (next !== phase) {
         phase = next
-        if (phase.kind === "idle") stopWatch()
-        else armWatch(token)
+        if (phase.kind === "idle") idleRendered = false
+        armWatch(token)
         buttonChanged.Fire()
       } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
-        stopWatch()
         phase = idle()
+        idleRendered = false
+        armWatch(token)
         buttonChanged.Fire()
         Toast.Error("未能撤回草稿", "输入框没有接受这次文本更改，请点击输入框后重试。")
       } else {
@@ -384,8 +393,8 @@ export default plugin.defineWindow((ctx) => {
       const next = expireUndo(onComposerText(phase, Composer.Text(), now), now)
       if (next !== phase) {
         phase = next
-        if (phase.kind === "idle") stopWatch()
-        else armWatch(token)
+        if (phase.kind === "idle") idleRendered = false
+        armWatch(token)
         buttonChanged.Fire()
         return
       }
@@ -393,8 +402,12 @@ export default plugin.defineWindow((ctx) => {
       buttonChanged.Fire()
       return
     }
-    // The interaction was reset by a submit, route change or disconnect. Commit the idle frame.
-    stopWatch()
+    // Idle after expiry/reset: confirm the idle button actually rendered before retiring the timer.
+    if (idleRendered) {
+      stopWatch()
+      return
+    }
+    armWatch(token)
     buttonChanged.Fire()
   }
 
@@ -482,6 +495,10 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  function isRequesting(attempt: number): boolean {
+    return phase.kind === "requesting" && phase.attempt === attempt
+  }
+
   async function runAction(props: SlotScopeProps): Promise<void> {
     if (isLocked(phase) || phase.kind === "undo") return
     const scope = scopeFrom(props)
@@ -510,6 +527,9 @@ export default plugin.defineWindow((ctx) => {
 
     let action: Action = initialAction
     try {
+      // Let the host present one frame before starting RPC work so the loading state is visible.
+      await task.wait()
+      if (!isRequesting(attempt)) return
       const settingsResponse = await rpc<SettingsResponse>("getSettings", {})
       if (phase.kind !== "requesting" || phase.attempt !== attempt) {
         if (phase.kind === "idle") buttonChanged.Fire()
@@ -647,6 +667,7 @@ export default plugin.defineWindow((ctx) => {
     ].join("|")
 
     return view.Memo("prompt-polish-button", version, () => {
+      if (watchActive && phase.kind === "idle" && displayPhase.kind === "idle") idleRendered = true
       const undo = isUndo(displayPhase)
       const locked = isLocked(displayPhase)
       const modelMissing = settingsState?.mode === "current" && !model
@@ -682,7 +703,7 @@ export default plugin.defineWindow((ctx) => {
         if (settleStaleUndo(Date.now())) buttonChanged.Fire()
         if (phase.kind === "undo") return undoClick()
         // Return the Promise to the host so async handler redraws (loading, errors) commit;
-        // the observation/fade ticker itself is scheduled with host task.delay timers.
+        // the observation/fade ticker itself uses host setTimeout timers.
         await runAction(props)
       })
       if (displayPhase.kind === "requesting") {
