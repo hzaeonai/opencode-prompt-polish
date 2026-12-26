@@ -30,8 +30,10 @@
 - 5 秒窗口以实际写回确认时起算，失效后必须恢复空闲；窗口内手动编辑不取消撤回，点击撤回恢复润色前快照；发送/切路由中断。
 - 原生视觉用 `ui.iconButton` / `ui.button` / `ui.settingsList` / `ui.settingsRow` / `ui.field` / 语义 color token，图标是描边 `currentColor` SVG；设置页用原生行内下拉（值 + 箭头，打开 `Menu.OpenAsync`），不嵌 WebView，不使用工具栏式 `ui.segmented` 代替设置选择器。
 - `ui.field` 由宿主 `ctx.CreateEditor` 驱动；凡是设置页 `view.Memo` 里有输入字段，memo version 必须包含每个 `editor.Version()`，否则按键值变化不会重绘，表现成「输入框无法输入」。
+- `view.Handler` 的异步回调必须返回 Promise（`await runAction(...)` / `onPress: handler(() => save())`），禁止 `void asyncFn()` 丢弃；否则空闲窗口的请求 loading 不会重绘。请求期间按钮必须显示加载转圈，label/help 为「正在润色… / 正在扩写…」。
+- 5 秒确认/渐隐/到期观察器由宿主 `task.delay` 单发链驱动：每一拍先排下一拍，再 `buttonChanged.Fire()`；结束用 `task.cancel` + token 作废旧回调。不得改回长驻 `await task.wait()` 轮询或依赖其他界面刷新；真实空闲窗口必须能自动恢复。
 
 ## 验证与交付
 - 纯逻辑（提示词、受保护 token、RPC handler、设置、custom HTTP、撤回状态机）用 `npm run check`。
-- 变更 GUI 行为时，用 OpenCode Desktop 2.6.7 隔离 profile + `--inspect-socket` 或在真实窗口验证：按钮位于模型选择器右侧、空闲/加载/撤回三态、点击撤回快照、窗口内手动编辑不取消撤回、只聚焦输入框不变态、5 秒到期恢复；`--inspect-background` 会冻结后台帧，测试轮询需主动呈现帧或让窗口前台。
+- 变更 GUI 行为时，用 OpenCode Desktop 2.6.7 真实窗口验证：点击后立即看到转圈并禁用、成功写回后显示撤回图标与剩余秒数、窗口保持空闲也会按真实时间渐隐并在 5 秒到期自动恢复、点击撤回恢复快照、窗口内手动编辑不取消撤回、发送/切路由会停止观察器。`--inspect-background` 或长驻 CUA 脚本可能让帧暂时不呈现，需用独立调用复核最终可见状态。
 - 报告实际执行的命令、结果和未验证项，不把类型检查通过描述成真实集成验收。

@@ -211,7 +211,8 @@ export default plugin.defineWindow((ctx) => {
 
   let phase: Phase = idle()
   let attemptSequence = 0
-  let watchSequence = 0
+  let watchToken = 0
+  let watchTimer: TaskHandle | null = null
   let phaseAt = 0
 
   function setEditor(editor: Editor, value: string): void {
@@ -310,58 +311,91 @@ export default plugin.defineWindow((ctx) => {
   }
 
   /**
-   * Runs inside the click handler's async continuation after the rewrite is applied. It observes
-   * acknowledgement, drives the fade at 20 Hz, and retires as soon as the interaction ends.
+   * One-shot host timer driving an active interaction. Each wake re-arms the next wake before
+   * Firing a redraw, so acknowledgement, the fade and wall-clock expiry keep advancing even when
+   * the window is otherwise idle. The handle is cleared on expiry/reset; a serial token ignores
+   * any callback from a canceled chain.
    */
-  async function watchInteraction(token: number): Promise<void> {
-    while (token === watchSequence) {
-      await task.wait(WATCH_STEP_SECONDS)
-      if (token !== watchSequence) return
-      const now = Date.now()
-      if (phase.kind === "requesting") continue
-      if (phase.kind === "applying") {
-        const next = onComposerText(phase, Composer.Text(), now)
-        if (next !== phase) {
-          phase = next
-          phaseAt = now
-          buttonChanged.Fire()
-        } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
-          phase = idle()
-          buttonChanged.Fire()
-          Toast.Error("未能写回输入框", "输入框没有接受这次文本更改，请点击输入框后重试。")
-          return
-        }
-        continue
-      }
-      if (phase.kind === "undoing") {
-        const next = onComposerText(phase, Composer.Text(), now)
-        if (next !== phase) {
-          phase = next
-          buttonChanged.Fire()
-          return
-        }
-        if (now - phaseAt >= ACK_TIMEOUT_MS) {
-          phase = idle()
-          buttonChanged.Fire()
-          Toast.Error("未能撤回草稿", "输入框没有接受这次文本更改，请点击输入框后重试。")
-          return
-        }
-        continue
-      }
-      if (phase.kind === "undo") {
-        const next = expireUndo(onComposerText(phase, Composer.Text(), now), now)
-        if (next !== phase) {
-          phase = next
-          buttonChanged.Fire()
-          return
-        }
+  function stopWatch(): void {
+    if (watchTimer !== null) {
+      task.cancel(watchTimer)
+      watchTimer = null
+    }
+    watchToken += 1
+  }
+
+  function armWatch(token: number): void {
+    if (token !== watchToken || watchTimer !== null) return
+    const handle = task.delay(WATCH_STEP_SECONDS, () => {
+      if (token !== watchToken) return
+      watchTimer = null
+      tickWatch(token)
+    })
+    watchTimer = handle
+  }
+
+  function beginWatch(): void {
+    stopWatch()
+    armWatch(watchToken)
+  }
+
+  function tickWatch(token: number): void {
+    if (token !== watchToken) return
+    const now = Date.now()
+    if (phase.kind === "requesting") {
+      armWatch(token)
+      return
+    }
+    if (phase.kind === "applying") {
+      const next = onComposerText(phase, Composer.Text(), now)
+      if (next !== phase) {
+        phase = next
+        phaseAt = now
+        armWatch(token)
         buttonChanged.Fire()
-        continue
+      } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
+        stopWatch()
+        phase = idle()
+        buttonChanged.Fire()
+        Toast.Error("未能写回输入框", "输入框没有接受这次文本更改，请点击输入框后重试。")
+      } else {
+        armWatch(token)
       }
-      // A submit or route change reset the phase while this watcher was alive.
+      return
+    }
+    if (phase.kind === "undoing") {
+      const next = onComposerText(phase, Composer.Text(), now)
+      if (next !== phase) {
+        phase = next
+        if (phase.kind === "idle") stopWatch()
+        else armWatch(token)
+        buttonChanged.Fire()
+      } else if (now - phaseAt >= ACK_TIMEOUT_MS) {
+        stopWatch()
+        phase = idle()
+        buttonChanged.Fire()
+        Toast.Error("未能撤回草稿", "输入框没有接受这次文本更改，请点击输入框后重试。")
+      } else {
+        armWatch(token)
+      }
+      return
+    }
+    if (phase.kind === "undo") {
+      const next = expireUndo(onComposerText(phase, Composer.Text(), now), now)
+      if (next !== phase) {
+        phase = next
+        if (phase.kind === "idle") stopWatch()
+        else armWatch(token)
+        buttonChanged.Fire()
+        return
+      }
+      armWatch(token)
       buttonChanged.Fire()
       return
     }
+    // The interaction was reset by a submit, route change or disconnect. Commit the idle frame.
+    stopWatch()
+    buttonChanged.Fire()
   }
 
   function settleStaleUndo(now: number): boolean {
@@ -371,7 +405,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function resetInteraction(): void {
-    // Leave watchSequence alone: an active watcher commits the idle frame and exits itself.
+    // Leave the active watch token alone: its next host-scheduled tick commits the idle frame.
     attemptSequence += 1
     phase = idle()
   }
@@ -467,12 +501,12 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const attempt = ++attemptSequence
-    const watchToken = ++watchSequence
     const initialAction = settings?.action ?? "polish"
     const current = phase
     if (current.kind !== "idle") return
     phase = requesting(initialAction, attempt)
     buttonChanged.Fire()
+    beginWatch()
 
     let action: Action = initialAction
     try {
@@ -567,9 +601,8 @@ export default plugin.defineWindow((ctx) => {
         }
         throw error
       }
-      // All RPC awaits are finished. Keep this handler's own async continuation alive to observe
-      // acknowledgement and the undo window; no render signal is fired from inside a host callback.
-      await watchInteraction(watchToken)
+      // The host-scheduled watcher observes acknowledgement, drives the fade and expires the
+      // window from wall-clock time even when the window is otherwise idle.
     } catch (error) {
       if (phase.kind !== "requesting" || phase.attempt !== attempt) return
       phase = idle()
@@ -645,13 +678,12 @@ export default plugin.defineWindow((ctx) => {
       const icon = undo ? "prompt-undo" : iconFor(settingsState?.action ?? pendingAction)
       const opacity = undo ? undoOpacity(displayPhase, now) : 1
       const label = undo ? "撤回润色" : `${actionLabel(settingsState?.action ?? "polish")}草稿`
-      const onPress = view.Handler(() => {
+      const onPress = view.Handler(async () => {
         if (settleStaleUndo(Date.now())) buttonChanged.Fire()
-        if (phase.kind === "undo") {
-          void undoClick()
-          return
-        }
-        void runAction(props)
+        if (phase.kind === "undo") return undoClick()
+        // Return the Promise to the host so async handler redraws (loading, errors) commit;
+        // the observation/fade ticker itself is scheduled with host task.delay timers.
+        await runAction(props)
       })
       if (displayPhase.kind === "requesting") {
         return ui.button({
@@ -661,7 +693,7 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           w: 28,
           h: 28,
-          label,
+          label: help,
           help,
           helpSide: "top",
           loading: true,
@@ -835,9 +867,7 @@ export default plugin.defineWindow((ctx) => {
             variant: "neutral",
             size: "small",
             disabled: !Server.IsLive(),
-            onPress: view.Handler(() => {
-              void loadSettings()
-            }),
+            onPress: view.Handler(() => loadSettings()),
           }),
         ]),
       ])
@@ -946,9 +976,7 @@ export default plugin.defineWindow((ctx) => {
           size: "normal",
           loading: resetting,
           disabled: busy || !saved,
-          onPress: view.Handler(() => {
-            void resetSettings()
-          }),
+          onPress: view.Handler(() => resetSettings()),
         }),
         ui.button({
           text: "保存",
@@ -956,9 +984,7 @@ export default plugin.defineWindow((ctx) => {
           size: "normal",
           loading: saving,
           disabled: busy,
-          onPress: view.Handler(() => {
-            void saveSettings()
-          }),
+          onPress: view.Handler(() => saveSettings()),
         }),
       ]),
     ])
