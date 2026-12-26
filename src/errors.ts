@@ -47,3 +47,19 @@ export function describeError(error: unknown): string {
   const message = nestedMessage(error, 0)
   return message ? clipLine(message) : "操作失败，请稍后重试。"
 }
+
+/** Remove configured credentials and common auth echoes before an error is shown or logged. */
+export function redactSensitiveText(value: string, secrets: readonly string[] = []): string {
+  let text = value
+  for (const secret of secrets) {
+    const key = secret.trim()
+    if (key) text = text.split(key).join("[REDACTED]")
+  }
+  return text
+    .replace(/(Bearer\s+)[^\s"',;]+/gi, "$1[REDACTED]")
+    .replace(
+      /("?(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|secret|password)"?\s*[:=]\s*"?)[^\s"',;}]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9._-]{8,}\b/g, "[REDACTED]")
+}

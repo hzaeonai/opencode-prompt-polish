@@ -1,6 +1,6 @@
 /** Server-side transport for an explicit OpenAI-compatible Chat Completions endpoint. */
 
-import { PromptPolishError, clipLine, describeError } from "./errors.ts"
+import { PromptPolishError, clipLine, describeError, redactSensitiveText } from "./errors.ts"
 import { systemPrompt, userPrompt } from "./prompt.ts"
 import { apiKeyAllowedForUrl, validateApiKey } from "./settings.ts"
 import type { Action, CustomSettings } from "./settings.ts"
@@ -60,7 +60,7 @@ function contentText(value: unknown): string {
 }
 
 /** Extract final text from one Chat Completions response. Never returns reasoning fields as the answer. */
-export function extractChatCompletion(data: unknown): string {
+export function extractChatCompletion(data: unknown, secrets: readonly string[] = []): string {
   if (!data || typeof data !== "object") {
     throw new PromptPolishError("自定义模型响应不是合法 JSON 对象。", "INVALID_RESPONSE")
   }
@@ -68,7 +68,7 @@ export function extractChatCompletion(data: unknown): string {
   const choices = Array.isArray(payload.choices) ? payload.choices : []
   const choice = choices[0] as Record<string, unknown> | undefined
   if (!choice) {
-    const detail = describeError((payload.error as unknown) ?? payload)
+    const detail = redactSensitiveText(describeError((payload.error as unknown) ?? payload), secrets)
     throw new PromptPolishError(`自定义模型没有返回可用结果${detail ? `：${detail}` : "。"}`, "INVALID_RESPONSE")
   }
   const finish = typeof choice.finish_reason === "string" ? choice.finish_reason : ""
@@ -101,14 +101,14 @@ function providerUsage(data: unknown): ModelUsage | undefined {
   return { inputTokens: input, outputTokens: output, estimated: false }
 }
 
-function upstreamDetail(body: string): string {
+function upstreamDetail(body: string, secrets: readonly string[] = []): string {
   if (!body.trim()) return ""
   try {
     const parsed = JSON.parse(body) as Record<string, unknown>
     const nested = parsed.error ?? parsed
-    return clipLine(describeError(nested), 240)
+    return clipLine(redactSensitiveText(describeError(nested), secrets), 240)
   } catch {
-    return clipLine(body, 240)
+    return clipLine(redactSensitiveText(body, secrets), 240)
   }
 }
 
@@ -124,6 +124,7 @@ export async function requestCustomText(
 ): Promise<CustomTextResult> {
   const candidates = customEndpointCandidates(custom.url)
   const apiKey = (options.apiKey ?? "").trim()
+  const secrets = apiKey ? [apiKey] : []
   const keyError = apiKey ? validateApiKey(apiKey) : ""
   if (keyError) throw new PromptPolishError(keyError, "INVALID_API_KEY")
   const headers: Record<string, string> = {
@@ -180,7 +181,7 @@ export async function requestCustomText(
           throw new PromptPolishError(`自定义模型请求超时（${Math.round(timeoutMs / 1000)} 秒）。`, "TIMEOUT")
         }
         if (parent?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
-        throw new PromptPolishError(`无法连接自定义模型：${describeError(error)}`, "NETWORK")
+        throw new PromptPolishError(`无法连接自定义模型：${redactSensitiveText(describeError(error), secrets)}`, "NETWORK")
       }
 
       let rawBody = ""
@@ -191,7 +192,7 @@ export async function requestCustomText(
           throw new PromptPolishError(`自定义模型请求超时（${Math.round(timeoutMs / 1000)} 秒）。`, "TIMEOUT")
         }
         if (parent?.aborted) throw new PromptPolishError("请求已取消。", "ABORTED")
-        throw new PromptPolishError(`读取自定义模型响应失败：${describeError(error)}`, "NETWORK")
+        throw new PromptPolishError(`读取自定义模型响应失败：${redactSensitiveText(describeError(error), secrets)}`, "NETWORK")
       }
 
       if ((response.status === 404 || response.status === 405) && index < candidates.length - 1) {
@@ -199,7 +200,7 @@ export async function requestCustomText(
         continue
       }
       if (!response.ok) {
-        const detail = upstreamDetail(rawBody)
+        const detail = upstreamDetail(rawBody, secrets)
         throw new PromptPolishError(
           `自定义模型返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
           "UPSTREAM_HTTP",
@@ -211,7 +212,7 @@ export async function requestCustomText(
       } catch {
         throw new PromptPolishError("自定义模型响应不是合法 JSON。", "INVALID_RESPONSE")
       }
-      const text = extractChatCompletion(parsed)
+      const text = extractChatCompletion(parsed, secrets)
       const usage =
         providerUsage(parsed) ??
         estimateModelUsage(

@@ -144,6 +144,35 @@ test("surfaces sanitized HTTP failures and timeouts", async () => {
   }
 })
 
+test("redacts configured keys and common auth echoes from upstream errors", async () => {
+  const apiKey = "fake-provider-key-123"
+  const mock = await server((_req, _raw, res) => {
+    res.writeHead(401, { "content-type": "application/json" })
+    res.end(
+      JSON.stringify({
+        error: { message: `rejected ${apiKey}; Authorization: Bearer ${apiKey}; api_key=echoed-secret` },
+      }),
+    )
+  })
+  try {
+    await assert.rejects(
+      requestCustomText(baseCustom(`${mock.url}/gateway/v1`, { reasoningEffort: "off" }), "polish", "草稿", {
+        apiKey,
+      }),
+      (error: unknown) => {
+        if (!(error instanceof Error)) return false
+        assert.match(error.message, /HTTP 401/)
+        assert.match(error.message, /\[REDACTED\]/)
+        assert.ok(!error.message.includes(apiKey))
+        assert.ok(!error.message.includes("echoed-secret"))
+        return true
+      },
+    )
+  } finally {
+    await mock.close()
+  }
+})
+
 test("keys are forbidden over non-loopback HTTP and redirects are not followed", async () => {
   let requests = 0
   const mock = await server((_req, _raw, res) => {

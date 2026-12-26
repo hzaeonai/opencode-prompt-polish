@@ -259,6 +259,8 @@ export default plugin.defineWindow((ctx) => {
   let apiKeySet = false
   let keychainAvailable = false
   let keychainKeySet = false
+  let cachedApiKey = ""
+  let apiKeyRevision = 0
   let usageRange: UsageRange = "today"
   let usageSummary: UsageSummary = emptyUsage("today")
   let usageLoading = false
@@ -353,6 +355,7 @@ export default plugin.defineWindow((ctx) => {
     keychainAvailable = available
     if (!available) {
       keychainKeySet = false
+      cachedApiKey = ""
       changed.Fire()
       return
     }
@@ -361,10 +364,14 @@ export default plugin.defineWindow((ctx) => {
       const key = typeof secret === "string" ? secret.trim() : ""
       if (!key) {
         keychainKeySet = false
+        cachedApiKey = ""
         changed.Fire()
         return
       }
+      cachedApiKey = key
+      apiKeyRevision += 1
       const res = await rpc<ApiKeyResponse>("setApiKey", { apiKey: key })
+      if (cachedApiKey !== key) return
       if (!res.ok || !res.json) {
         keychainKeySet = true
         actionError = res.error ?? "系统钥匙串中的 API Key 未能同步到服务端。"
@@ -375,9 +382,26 @@ export default plugin.defineWindow((ctx) => {
       apiKeySet = res.json.apiKeySet === true
     } catch {
       keychainKeySet = false
+      cachedApiKey = ""
       actionError = "无法读取系统钥匙串中的 API Key。"
     } finally {
       changed.Fire()
+    }
+  }
+
+  const resyncKey = async () => {
+    const key = cachedApiKey
+    if (!key || !keychainKeySet || !Server.IsLive()) return
+    const revision = apiKeyRevision
+    try {
+      const res = await rpc<ApiKeyResponse>("setApiKey", { apiKey: key })
+      if (revision !== apiKeyRevision || cachedApiKey !== key) return
+      if (res.ok && res.json?.apiKeySet && !apiKeySet) {
+        apiKeySet = true
+        changed.Fire()
+      }
+    } catch {
+      // Retry on the next heartbeat after reconnect.
     }
   }
 
@@ -953,6 +977,8 @@ beginWatch()
           const keyRes = await rpc<ApiKeyResponse>("setApiKey", { apiKey: typedKey })
           if (!keyRes.ok || !keyRes.json) throw new Error(keyRes.error ?? "API Key 未能应用到服务端。")
           keychainKeySet = true
+          cachedApiKey = typedKey
+          apiKeyRevision += 1
           apiKeySet = keyRes.json.apiKeySet === true
           apiKeyEditor.SetText("")
           savedKey = true
@@ -979,6 +1005,8 @@ beginWatch()
 
   async function resetSettings(): Promise<void> {
     if (saving || resetting || !Server.IsLive()) return
+    cachedApiKey = ""
+    apiKeyRevision += 1
     resetting = true
     actionError = ""
     changed.Fire()
@@ -1394,6 +1422,11 @@ beginWatch()
     }
     task.spawn(() => loadSettings())
   })
+
+  const keyHeartbeat = setInterval(() => {
+    void resyncKey()
+  }, 1000)
+  ctx.Disposing.Connect(() => clearInterval(keyHeartbeat))
 
   task.spawn(async () => {
     await loadSettings()

@@ -9,7 +9,7 @@ OpenCode Desktop 提示词润色插件（当前仅桌面端）：在输入框模
 - **5 秒撤回**：结果写回后按钮换成描边撤回图标，按绝对时间在 5 秒内渐淡；点击立即恢复润色前的草稿，到期自动回到星芒。窗口内手动编辑不会取消撤回，点击撤回仍会恢复原始快照；发送、排队或切换路由会结束窗口。
 - **失败不毁稿**：空结果、超长结果、超时、上游错误或受保护内容被改动时，不写回输入框并显示原生 Toast。
 - **默认跟随当前输入框**：使用原生 `experimental.generate.text`，模型、variant（推理强度）来自当前输入框选择，不切换会话模型，不写会话历史。
-- **自定义端点与统一密钥安全**：可填写 OpenAI 兼容 URL、模型 ID，并用原生下拉选择推理强度（关闭 / 低 / 中 / 高，对应省略或发送 `reasoning_effort`）。API Key 由桌面端写入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存中持有；不写入插件存储、日志或 RPC 返回值。钥匙串不可用时使用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 的请求只允许 HTTPS 或本机回环 HTTP，且不跟随重定向。与 `opencode-auto-title` 采用同一套方案。
+- **自定义端点与统一密钥安全**：可填写 OpenAI 兼容 URL、模型 ID，并用原生下拉选择推理强度（关闭 / 低 / 中 / 高，对应省略或发送 `reasoning_effort`）。API Key 由桌面端写入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存中持有；OpenCode 热重载服务端时桌面端会在重连时立即同步并约每秒自动重新同步内存 Key，不写入插件存储、日志或 RPC 返回值；上游错误展示前会隐藏已配置 Key、Bearer 凭据及常见认证字段值。钥匙串不可用时使用环境变量 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 的请求只允许 HTTPS 或本机回环 HTTP，且不跟随重定向。与 `opencode-auto-title` 采用同一套方案。
 - **模型消耗统计**：设置页按本机时间展示「今日 / 近 7 天 / 近 30 天 / 全部」的模型调用次数（成功/失败）与输入/输出/总 Token。自定义端点优先采用响应返回的 `usage`；原生 `generate.text` 不暴露 usage 时按字符估算并标注「含估算」。只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
 - **原生设置页**：`设置 → 提示词润色`；或输入 `/prompt-polish` 打开。
 

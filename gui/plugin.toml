@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-prompt-polish"
 name = "提示词润色"
-version = "0.2.0"
+version = "0.2.1"
 contract = "1.22"
 entry = "init.ts"
 description = "输入框润色/扩写与 5 秒撤回；系统钥匙串保存 API Key，设置页统计模型消耗。"
