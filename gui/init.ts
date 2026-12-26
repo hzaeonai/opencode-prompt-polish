@@ -21,6 +21,7 @@ const RPC_ID = "opencode-prompt-polish"
 const SETTINGS_PAGE_ID = "prompt-polish"
 const DRAFT_LIMIT = 12000
 const ACK_TIMEOUT_MS = 1500
+const MIN_LOADING_MS = 600
 const WATCH_STEP_SECONDS = 0.05
 const REQUEST_RPC_TIMEOUT_SECONDS = 95
 
@@ -214,6 +215,7 @@ export default plugin.defineWindow((ctx) => {
   let watchToken = 0
   let watchTimer: number | null = null
   let watchActive = false
+  let loadingRendered = false
   let idleRendered = false
   let phaseAt = 0
 
@@ -325,6 +327,7 @@ export default plugin.defineWindow((ctx) => {
     }
     watchToken += 1
     watchActive = false
+    loadingRendered = false
     idleRendered = false
   }
 
@@ -351,6 +354,9 @@ export default plugin.defineWindow((ctx) => {
     const now = Date.now()
     if (phase.kind === "requesting") {
       armWatch(token)
+      // Retry until renderButton has actually built the spinner; the first Fire may race with
+      // the host frame in which the click arrived and must not leave the button looking idle.
+      if (!loadingRendered) buttonChanged.Fire()
       return
     }
     if (phase.kind === "applying") {
@@ -518,6 +524,7 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const attempt = ++attemptSequence
+    const startedAt = Date.now()
     const initialAction = settings?.action ?? "polish"
     const current = phase
     if (current.kind !== "idle") return
@@ -596,6 +603,19 @@ export default plugin.defineWindow((ctx) => {
       const after = result.json.text
       if (typeof after !== "string" || !after.trim()) throw new Error("模型没有返回可用内容。")
 
+      // Keep the icon-only spinner on screen briefly even when the model answers almost instantly.
+      const remainingLoading = MIN_LOADING_MS - (Date.now() - startedAt)
+      if (remainingLoading > 0) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, remainingLoading)
+        })
+      }
+      if (phase.kind !== "requesting" || phase.attempt !== attempt) return
+      if (!scopeIsActive(scope)) {
+        resetInteraction()
+        return
+      }
+
       if (Composer.Text() !== before) {
         phase = idle()
         buttonChanged.Fire()
@@ -667,6 +687,7 @@ export default plugin.defineWindow((ctx) => {
     ].join("|")
 
     return view.Memo("prompt-polish-button", version, () => {
+      if (watchActive && phase.kind === "requesting" && displayPhase.kind === "requesting") loadingRendered = true
       if (watchActive && phase.kind === "idle" && displayPhase.kind === "idle") idleRendered = true
       const undo = isUndo(displayPhase)
       const locked = isLocked(displayPhase)
@@ -715,8 +736,6 @@ export default plugin.defineWindow((ctx) => {
           w: 28,
           h: 28,
           label: help,
-          help,
-          helpSide: "top",
           loading: true,
           disabled,
           onPress,

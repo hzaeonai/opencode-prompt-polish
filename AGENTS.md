@@ -30,7 +30,7 @@
 - 5 秒窗口以实际写回确认时起算，失效后必须恢复空闲；窗口内手动编辑不取消撤回，点击撤回恢复润色前快照；发送/切路由中断。
 - 原生视觉用 `ui.iconButton` / `ui.button` / `ui.settingsList` / `ui.settingsRow` / `ui.field` / 语义 color token，图标是描边 `currentColor` SVG；设置页用原生行内下拉（值 + 箭头，打开 `Menu.OpenAsync`），不嵌 WebView，不使用工具栏式 `ui.segmented` 代替设置选择器。
 - `ui.field` 由宿主 `ctx.CreateEditor` 驱动；凡是设置页 `view.Memo` 里有输入字段，memo version 必须包含每个 `editor.Version()`，否则按键值变化不会重绘，表现成「输入框无法输入」。
-- `view.Handler` 的异步回调必须返回 Promise（`await runAction(...)` / `onPress: handler(() => save())`），禁止 `void asyncFn()` 丢弃；否则空闲窗口的请求 loading 不会重绘。请求期间按钮必须显示加载转圈，label/help 为「正在润色… / 正在扩写…」。
+- `view.Handler` 的异步回调必须返回 Promise（`await runAction(...)` / `onPress: handler(() => save())`），禁止 `void asyncFn()` 丢弃；否则空闲窗口的请求 loading 不会重绘。请求期间按钮只显示图标转圈，不显示可见文字或加载 tooltip（仅为无障碍保留 label「正在润色… / 正在扩写…」）；点击时由心跳重试刷新直到确认转圈已渲染，并保证至少显示约 0.6 秒。
 - 5 秒确认/渐隐/到期观察器由宿主 `setTimeout` 单发链驱动（官方插件延时重绘同 API）：每一拍先排下一拍，再 `buttonChanged.Fire()`；进入 idle 后必须在 `renderButton` 确认已呈现 idle 才停止，否则继续重排并重试 `Fire`，避免偶发漏帧把撤回图标留在屏幕。结束用 `clearTimeout` + token 作废旧回调。请求前可 `await task.wait()` 让出一帧确保 loading 上屏，但不得用 `while + await task.wait()` 轮询倒计时；真实空闲窗口必须能自动恢复。
 
 ## 验证与交付
