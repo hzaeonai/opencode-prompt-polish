@@ -20,6 +20,11 @@ function memoryStorage(initial?: Record<string, unknown>): StorageLike {
   }
 }
 
+function memoryKeyStore() {
+  let value = ""
+  return { get: () => value, set: (next: string) => void (value = next) }
+}
+
 const customBase = {
   action: "polish" as const,
   mode: "custom" as const,
@@ -282,7 +287,7 @@ test("keyless custom 401 waits for hot-reload key recovery, retries once and rec
   }) as typeof fetch
   backend = new PromptPolishBackend(
     { options: customBase, storage: memoryStorage() },
-    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 500 },
+    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 500, runtimeKeyStore: memoryKeyStore() },
   )
   const result = await backend.refine({
     text: "修一下登录",
@@ -313,7 +318,7 @@ test("keyless custom 401 without recovery waits briefly once, fails once and nev
   }) as typeof fetch
   const backend = new PromptPolishBackend(
     { options: customBase, storage: memoryStorage() },
-    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 35 },
+    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 35, runtimeKeyStore: memoryKeyStore() },
   )
   const started = Date.now()
   const result = await backend.refine({
@@ -345,7 +350,7 @@ test("keyed custom 401 is not retried or delayed, and a failed recovered retry s
   }) as typeof fetch
   const keyed = new PromptPolishBackend(
     { options: customBase, storage: memoryStorage() },
-    { fetch: keyedFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 5000 },
+    { fetch: keyedFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 5000, runtimeKeyStore: memoryKeyStore() },
   )
   keyed.setApiKey("already-sent-secret")
   const keyedStarted = Date.now()
@@ -380,7 +385,7 @@ test("keyed custom 401 is not retried or delayed, and a failed recovered retry s
   }) as typeof fetch
   retried = new PromptPolishBackend(
     { options: customBase, storage: memoryStorage() },
-    { fetch: retryFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 500 },
+    { fetch: retryFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 500, runtimeKeyStore: memoryKeyStore() },
   )
   const retryResult = await retried.refine({
     text: "修一下登录",
@@ -407,7 +412,7 @@ test("keyless custom non-401 errors fail immediately without waiting or retrying
   }) as typeof fetch
   const backend = new PromptPolishBackend(
     { options: customBase, storage: memoryStorage() },
-    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 5000 },
+    { fetch: fakeFetch, env: {}, now: () => 1_800_000_000_000, keyRecoveryTimeoutMs: 5000, runtimeKeyStore: memoryKeyStore() },
   )
   const started = Date.now()
   const result = await backend.refine({
@@ -431,4 +436,37 @@ test("saved storage overrides option defaults and corrupt values fall back safel
   assert.equal(got.settings.action, "expand")
   assert.equal(got.settings.mode, "current")
   assert.equal(got.settings.custom.url, "")
+})
+
+test("runtime API key set in one workspace backend authenticates custom refinements in another", async () => {
+  const seenAuth: Array<string | undefined> = []
+  const fakeFetch = (async (_url: any, init: any) => {
+    seenAuth.push(init.headers.authorization)
+    return customSuccess("请帮我排查登录问题。")
+  }) as typeof fetch
+  const workspaceA = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: fakeFetch, env: {} },
+  )
+  const workspaceB = new PromptPolishBackend(
+    { options: customBase, storage: memoryStorage() },
+    { fetch: fakeFetch, env: {} },
+  )
+  try {
+    workspaceA.setApiKey("")
+    assert.deepEqual(workspaceA.setApiKey("shared-workspace-secret"), { apiKeySet: true })
+    assert.equal(workspaceB.hasApiKey(), true)
+    assert.equal((await workspaceB.getSettings()).apiKeySet, true)
+    const result = await workspaceB.refine({
+      text: "修一下登录",
+      action: "polish",
+      selection: { providerID: "p", modelID: "m" },
+    })
+    assert.equal(result.ok, true)
+    assert.deepEqual(seenAuth, ["Bearer shared-workspace-secret"])
+    assert.deepEqual(workspaceA.setApiKey(""), { apiKeySet: false })
+    assert.equal(workspaceB.hasApiKey(), false)
+  } finally {
+    workspaceA.setApiKey("")
+  }
 })

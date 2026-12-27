@@ -30,6 +30,11 @@ function memoryStorage(initial?: Record<string, unknown>): StorageLike & { data:
   }
 }
 
+function memoryKeyStore() {
+  let value = ""
+  return { get: () => value, set: (next: string) => void (value = next) }
+}
+
 const custom = {
   url: " https://gateway.example/v1 ",
   model: " deepseek-chat ",
@@ -157,7 +162,10 @@ test("settings default to config options, save overrides without keys, and reset
 
 test("runtime API keys stay in memory, are never returned by settings RPC and survive stored settings", async () => {
   const storage = memoryStorage()
-  const backend = new PromptPolishBackend({ options: {}, storage })
+  const backend = new PromptPolishBackend(
+    { options: {}, storage },
+    { runtimeKeyStore: memoryKeyStore() },
+  )
   assert.deepEqual(backend.setApiKey("  runtime-secret  "), { apiKeySet: true })
   assert.equal(JSON.stringify(storage.data).includes("runtime-secret"), false)
   const settings = await backend.getSettings()

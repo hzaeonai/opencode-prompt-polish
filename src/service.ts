@@ -76,6 +76,24 @@ export interface BackendContext {
 export const KEY_RECOVERY_TIMEOUT_MS = 1800
 const KEY_RECOVERY_POLL_MS = 50
 
+export interface RuntimeKeyStore {
+  get(): string
+  set(value: string): void
+}
+
+// OpenCode calls setup(ctx) once per workspace in the same server process. Keep the runtime key
+// process-wide so a key synced from any workspace also authenticates the others' custom requests.
+const PROCESS_RUNTIME_API_KEY_SLOT = Symbol.for("opencode-prompt-polish.runtimeApiKey")
+const processRuntimeKeyStore: RuntimeKeyStore = {
+  get() {
+    const value = (globalThis as unknown as Record<symbol, unknown>)[PROCESS_RUNTIME_API_KEY_SLOT]
+    return typeof value === "string" ? value : ""
+  },
+  set(value) {
+    ;(globalThis as unknown as Record<symbol, unknown>)[PROCESS_RUNTIME_API_KEY_SLOT] = value
+  },
+}
+
 export interface BackendDependencies {
   timeoutMs?: number
   fetch?: typeof fetch
@@ -83,6 +101,8 @@ export interface BackendDependencies {
   now?: () => number
   /** Override only for deterministic tests; production waits up to 1.8 seconds. */
   keyRecoveryTimeoutMs?: number
+  /** Isolate runtime key memory in tests; defaults to the process-wide key shared by all workspaces. */
+  runtimeKeyStore?: RuntimeKeyStore
 }
 
 interface ModelHooks {
@@ -131,7 +151,7 @@ export class PromptPolishBackend {
   private readonly env: Record<string, string | undefined> | undefined
   private readonly now: () => number
   private readonly keyRecoveryTimeoutMs: number
-  private runtimeApiKey = ""
+  private readonly runtimeKeyStore: RuntimeKeyStore
   private usageCache: UsageStore | undefined
   private usageWrite: Promise<void> = Promise.resolve()
 
@@ -143,6 +163,7 @@ export class PromptPolishBackend {
     this.env = dependencies.env
     this.now = dependencies.now ?? Date.now
     this.keyRecoveryTimeoutMs = dependencies.keyRecoveryTimeoutMs ?? KEY_RECOVERY_TIMEOUT_MS
+    this.runtimeKeyStore = dependencies.runtimeKeyStore ?? processRuntimeKeyStore
   }
 
   baseSettings(): PluginSettings {
@@ -150,7 +171,8 @@ export class PromptPolishBackend {
   }
 
   private activeApiKey(): string {
-    if (this.runtimeApiKey) return this.runtimeApiKey
+    const runtimeApiKey = this.runtimeKeyStore.get()
+    if (runtimeApiKey) return runtimeApiKey
     const env = this.env ?? process.env
     return (env[API_KEY_ENV_NAME] ?? "").trim()
   }
@@ -159,13 +181,13 @@ export class PromptPolishBackend {
     return this.activeApiKey().length > 0
   }
 
-  /** Keeps a key only in this server plugin instance's memory; it is never persisted or returned. */
+  /** Keeps a key only in process-wide memory shared by every workspace backend; never persisted or returned. */
   setApiKey(value: unknown): { apiKeySet: boolean } {
     if (typeof value !== "string") throw new PromptPolishError("API Key 格式无效。", "INVALID_API_KEY")
     const raw = value.trim()
     const invalid = validateApiKey(raw)
     if (invalid) throw new PromptPolishError(invalid, "INVALID_API_KEY")
-    this.runtimeApiKey = raw
+    this.runtimeKeyStore.set(raw)
     return { apiKeySet: this.hasApiKey() }
   }
 
@@ -224,7 +246,7 @@ export class PromptPolishBackend {
 
   async resetSettings(): Promise<SettingsResult> {
     const keyState = () => ({ apiKeySet: this.hasApiKey() })
-    this.runtimeApiKey = ""
+    this.runtimeKeyStore.set("")
     try {
       await this.ctx.storage.remove(SETTINGS_STORAGE_KEY)
       return { ok: true, settings: this.baseSettings(), saved: false, ...keyState(), error: "" }

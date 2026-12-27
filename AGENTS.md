@@ -25,7 +25,7 @@
 
 ## 关键约束
 - 默认模式复用 `ctx.experimental.generate.text` 并传输入框当前 `providerID + modelID + variant`，不切换用户会话模型。
-- 自定义模式只支持 OpenAI 兼容 Chat Completions。API Key 与 `opencode-auto-title` 统一：GUI 经 `Secrets` 写系统钥匙串，服务端只在内存持有，RPC 只返回 `apiKeySet`；环境变量回退固定为 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 仅允许 HTTPS 或回环 HTTP，禁止重定向；不得把密钥写入 storage、日志或 RPC 返回值。
+- 自定义模式只支持 OpenAI 兼容 Chat Completions。API Key 与 `opencode-auto-title` 统一：GUI 经 `Secrets` 写系统钥匙串，服务端只在进程级内存持有（同一 OpenCode 服务进程会按工作区多次调用 `setup`，所有 backend 实例共享同一份运行时 Key；不要放在 backend 实例字段里），RPC 只返回 `apiKeySet`；环境变量回退固定为 `OPENCODE_PROMPT_POLISH_API_KEY`。带 Key 仅允许 HTTPS 或回环 HTTP，禁止重定向；不得把密钥写入 storage、日志或 RPC 返回值。
 - 消耗统计只存每日聚合（调用成功/失败、输入/输出 Token、估算计数），不存草稿/密钥/逐条请求。自定义端点取响应 `usage`，原生 `generate.text` 无 usage 时明确估算；统计失败不得影响润色。
 - 写回前必须通过 `normalizeRewrite` 与受保护 token 校验；不得把截断/空/超长输出写进草稿。
 - 5 秒窗口以实际写回确认时起算，失效后必须恢复空闲；窗口内手动编辑不取消撤回，点击撤回恢复润色前快照；发送/切路由中断。

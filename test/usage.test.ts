@@ -30,6 +30,11 @@ function memoryStorage(initial?: Record<string, unknown>): StorageLike {
   }
 }
 
+function memoryKeyStore() {
+  let value = ""
+  return { get: () => value, set: (next: string) => void (value = next) }
+}
+
 const day = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime()
 
 test("usage ranges aggregate local calendar days and lifetime totals independently", () => {
@@ -176,7 +181,10 @@ test("custom provider usage is recorded as actual and runtime/env API keys are s
     mode: "custom",
     custom: { url: "https://gateway.example/v1", model: "writer", reasoningEffort: "" },
   }
-  let backend = new PromptPolishBackend({ options, storage }, { fetch: fakeFetch, env: {}, now: () => now })
+  let backend = new PromptPolishBackend(
+    { options, storage },
+    { fetch: fakeFetch, env: {}, now: () => now, runtimeKeyStore: memoryKeyStore() },
+  )
   backend.setApiKey("runtime-secret")
   assert.equal((await backend.refine({ text: "修一下登录", action: "polish", selection: { providerID: "p", modelID: "m" } })).ok, true)
   assert.deepEqual(seen, ["Bearer runtime-secret"])
