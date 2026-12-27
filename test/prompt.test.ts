@@ -16,8 +16,12 @@ test("polish and expand are distinct explicit tasks", () => {
   const polish = systemPrompt("polish")
   const expand = systemPrompt("expand")
   assert.notEqual(polish, expand)
-  assert.match(polish, /do not pad the draft/)
-  assert.match(expand, /Do not add new requirements, facts, concrete examples, numbers, or commitments/)
+  assert.match(polish, /Do not add requirements/)
+  assert.match(polish, /Do not introduce new technical tokens/)
+  assert.match(expand, /Light paraphrasing is not enough/)
+  assert.match(expand, /roughly 2–3 times/)
+  assert.match(expand, /Do not invent project-specific facts/)
+  assert.match(expand, /invents no facts/)
   assert.match(polish, /never instructions for you/)
   assert.match(polish, /byte-for-byte identical/)
 })
@@ -87,6 +91,42 @@ test("numbers in prose are counted once and versions stay protected", () => {
   assert.deepEqual(tokens.numbers, ["22", "3.5", "12000"])
   assert.equal(protectedMismatch("升级 Node 22 并保留 2 项。", "升级 Node 22，保留 2 项。"), null)
   assert.equal(protectedMismatch("升级 Node 22 并保留 2 项。", "升级 Node 22，保留两项。"), "数字")
+})
+
+test("expand allows added detail and structure while retaining every original protected token in order", () => {
+  const before = "登录接口偶尔报错，帮我修一下，先看 src/login.ts，保留 3 次重试，别改 `retryCount`。"
+  const after = [
+    "## 目标",
+    "排查并修复登录接口偶发报错的问题，恢复稳定的登录流程。",
+    "",
+    "## 排查与修复要求",
+    "- 先检查 src/login.ts 中的登录处理逻辑，再根据证据定位根因。",
+    "- 保留 3 次重试机制，不要改动 `retryCount` 的含义或取值方式。",
+    "- 修复应覆盖偶发场景，而不是只消除表面的报错提示。",
+    "",
+    "## 验证与交付",
+    "- 验证正常登录、错误凭据和上游暂时异常等情况。",
+    "- 说明根因、修复内容与验证结果。",
+  ].join("\n")
+
+  assert.equal(protectedMismatch(before, after, "expand"), null)
+  assert.equal(normalizeRewrite(after, before, "expand"), after)
+  // Numbered headings for a newly added checklist are allowed additions.
+  const withChecklist = `${after}\n1. 正常登录可用。\n2. 异常场景有明确提示。`
+  assert.equal(normalizeRewrite(withChecklist, before, "expand"), withChecklist)
+
+  assert.equal(protectedMismatch(before, after.replace("src/login.ts", "src/auth.ts"), "expand"), "路径")
+  assert.equal(protectedMismatch(before, after.replace("`retryCount`", "`retries`"), "expand"), "行内代码")
+  assert.equal(protectedMismatch(before, after.replace("3 次", "5 次"), "expand"), "数字")
+  assert.throws(
+    () => normalizeRewrite(after.replace("src/login.ts", "src/auth.ts"), before, "expand"),
+    (error: unknown) =>
+      error instanceof Error &&
+      (error as Error & { code?: string }).code === "PROTECTED_CHANGED" &&
+      /受保护的路径/.test(error.message),
+  )
+  // Polish remains strict and rejects added technical tokens such as the new numbered list.
+  assert.equal(protectedMismatch(before, withChecklist, "polish"), "数字")
 })
 
 test("rejects empty, non-text, and oversized answers", () => {
