@@ -86,7 +86,7 @@
 
 - **草稿是数据**：放进 JSON 数据块，禁止模型执行其中指令、补造事实或改动要求；保留原语言、术语与结构。
 - **写回前机械校验**：代码块、行内代码、URL、路径、`@` 引用、命令参数、下划线标识符 / 环境变量、版本号、数字的**数量与顺序**必须与原文一致，否则拒绝写回；空 / 超长输出与自定义 `finish_reason: "length"` 截断也不写回。校验只保护可机械比较的 token，不保证语义绝对等价，最终靠 5 秒撤回兜底。
-- **密钥**：桌面端写入系统钥匙串，服务端只在内存持有；Key 状态只经 `apiKeySet` 布尔回传，不写存储、日志或错误；上限 2560 UTF-8 字节。钥匙串不可用改用 `OPENCODE_PROMPT_POLISH_API_KEY`（需在 Server 进程）；旧 `apiKeyEnv` 被忽略并在下次保存移除。
+- **密钥**：桌面端写入系统钥匙串，服务端只在内存持有（同一服务进程内所有工作区插件实例共享同一份运行时 Key，不落盘、不写存储/日志/错误）；Key 状态只经 `apiKeySet` 布尔回传，上限 2560 UTF-8 字节。钥匙串不可用改用 `OPENCODE_PROMPT_POLISH_API_KEY`（需在 Server 进程）；旧 `apiKeyEnv` 被忽略并在下次保存移除。
 - **网络与脱敏**：自定义请求不跟随重定向；带 Key 仅允许 HTTPS 或回环 HTTP（`localhost`、`*.localhost`、`::1`、严格完整四段 `127.0.0.0/8`），拒绝 `127.` 前缀伪装与远端明文 HTTP；上游错误展示前遮盖 Key、`Bearer` 与常见认证字段。
 - **用量隐私**：草稿与提示词会发给所选模型供应商或自定义端点；统计只记插件发起的模型调用与每日聚合数字，不存草稿、Key 或逐条请求，统计失败不影响润色。响应有真实 `usage` 才精确；原生 `generate.text` 只返回 `{ text }`，Token 为估算值，不是供应商账单。
 - **实验与范围**：原生调用与插件 UI 属 OpenCode 实验接口，升级后需复验。仅支持 Desktop，TUI 暂不实现；不含打包、签名与自动更新。
@@ -95,22 +95,34 @@
 
 ## 项目结构
 
-| 路径 | 职责 |
-| --- | --- |
-| `src/index.ts` | Server 入口；注册 RPC。 |
-| `src/rpc.ts` | RPC 契约与输入 / 输出校验：`getSettings` / `updateSettings` / `resetSettings` / `setApiKey` / `getUsage` / `refine`。 |
-| `src/service.ts` | 后端编排：设置持久化、模型路由、超时 / 取消、Key 内存恢复、用量与写回。 |
-| `src/prompt.ts` | 提示词、输出清洗、受保护 token 提取与确定性对比。 |
-| `src/custom.ts` | OpenAI 兼容 Chat Completions 请求、`usage` 提取、截断拒绝、超时取消。 |
-| `src/settings.ts` | 设置默认值、归一化与校验；Key 限制与带 Key 的 HTTPS / 回环白名单。 |
-| `src/usage.ts` | 每日调用 / Token 聚合、本机时区区间汇总与字符估算。 |
-| `src/errors.ts` | `PromptPolishError`、单行错误描述与密钥 / 认证信息脱敏。 |
-| `gui/init.ts` | 原生按钮、设置页、`/prompt-polish`、RPC 与钥匙串同步。 |
-| `gui/state.ts` | 撤回纯状态机：5 秒窗口、渐淡与快照恢复。 |
-| `gui/key-sync.ts` | 热重载 Key 同步纯策略：重连 / 按需恢复与缓存防重放。 |
-| `gui/utf8.ts` | GUI 沙箱纯 JS UTF-8 字节计数，对齐服务端 2560 字节上限。 |
-| `gui/plugin.toml` | GUI 清单：版本 `0.2.1`、`contract = "1.22"`、`capabilities = ["server-rpc", "secrets"]`。 |
-| `gui/icons/*.svg` | 描边星芒、扩写、撤回图标（`currentColor`）。 |
+```text
+opencode-prompt-polish/
+├── .stack-readme.toml       # README 元数据与首图声明
+├── package.json             # 包清单、脚本与原生导出
+├── package-lock.json
+├── tsconfig.json
+├── README.md / AGENTS.md / LICENSE
+├── src/                     # Server Half：业务逻辑与 RPC
+│   ├── index.ts             # Server 入口；注册 RPC。
+│   ├── rpc.ts               # RPC 契约与校验：getSettings / updateSettings / resetSettings / setApiKey / getUsage / refine。
+│   ├── service.ts           # 设置持久化、模型路由、超时 / 取消、Key 内存恢复、用量与写回。
+│   ├── prompt.ts            # 提示词、输出清洗、受保护 token 提取与确定性对比。
+│   ├── custom.ts            # OpenAI 兼容 Chat Completions 请求、usage 提取、截断拒绝、超时取消。
+│   ├── settings.ts          # 设置默认值、归一化与校验；Key 限制与带 Key 的 HTTPS / 回环白名单。
+│   ├── usage.ts             # 每日调用 / Token 聚合、本机时区区间汇总与字符估算。
+│   └── errors.ts            # PromptPolishError、单行错误描述与密钥 / 认证信息脱敏。
+├── gui/                     # GUI Half：原生界面、状态机与钥匙串
+│   ├── init.ts              # 原生按钮、设置页、/prompt-polish、RPC 与钥匙串同步。
+│   ├── state.ts             # 撤回纯状态机：5 秒窗口、渐淡与快照恢复。
+│   ├── key-sync.ts          # 热重载 Key 同步纯策略：重连 / 按需恢复与缓存防重放。
+│   ├── utf8.ts              # GUI 沙箱纯 JS UTF-8 字节计数，对齐服务端 2560 字节上限。
+│   ├── plugin.toml          # GUI 清单：版本 0.2.1、contract = "1.22"、capabilities = ["server-rpc", "secrets"]。
+│   ├── tsconfig.json
+│   └── icons/               # 描边星芒、扩写、撤回图标（currentColor）。
+├── test/                    # 7 个 *.test.ts：custom / hardening / prompt / service / settings / state / usage。
+├── design/                  # hero-light.svg、hero-dark.svg：首图矢量设计源文件。
+└── assets/stack-readme/     # 由 design/ 装配的 hero.svg、hero-dark.svg。
+```
 
 <a name="development"></a>
 
