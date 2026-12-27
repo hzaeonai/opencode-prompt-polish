@@ -90,15 +90,24 @@ interface ModelHooks {
   onUsage: (usage: ModelUsage) => void
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new PromptPolishError("请求已取消。", "ABORTED"))
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
+  let onAbort: (() => void) | undefined
+  const guard = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(new PromptPolishError(`模型请求超时（${Math.round(timeoutMs / 1000)} 秒），草稿保持不变。`, "TIMEOUT"))
     }, timeoutMs)
+    if (signal) {
+      onAbort = () => reject(new PromptPolishError("请求已取消。", "ABORTED"))
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
   })
-  return Promise.race([promise, timeout]).finally(() => {
+  return Promise.race([promise, guard]).finally(() => {
     if (timer) clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort)
   })
 }
 
@@ -286,6 +295,7 @@ export class PromptPolishBackend {
     text: string,
     selection: ModelSelection | undefined,
     hooks: ModelHooks,
+    signal?: AbortSignal,
   ): Promise<{ text: string; providerID: string; modelID: string; variant: string }> {
     if (!selection) {
       throw new PromptPolishError("当前输入框没有可用的模型选择，请先选择模型或切换到自定义模式。", "MODEL_UNAVAILABLE")
@@ -306,6 +316,7 @@ export class PromptPolishBackend {
         prompt,
       })),
       this.timeoutMs,
+      signal,
     )
     const raw = generated && typeof generated === "object" ? generated.text : undefined
     hooks.onUsage(estimateModelUsage(prompt, typeof raw === "string" ? raw : ""))
@@ -397,7 +408,7 @@ export class PromptPolishBackend {
       const result =
         settings.mode === "custom"
           ? await this.customRefine(action, text, settings, hooks, signal)
-          : await this.nativeRefine(action, text, selectionOf(input.selection), hooks)
+          : await this.nativeRefine(action, text, selectionOf(input.selection), hooks, signal)
       if (modelInvoked) await this.recordUsage({ at: this.now(), ok: true, usage })
       return { ok: true, action, mode, ...result, error: "" }
     } catch (error) {

@@ -1,0 +1,11 @@
+[readme]
+name = "opencode-prompt-polish"
+summary = "OpenCode Desktop 提示词润色插件：在输入框模型选择器右侧点一下描边星芒即可润色或扩写草稿，5 秒内可一键撤回。"
+kind = "plugin"
+runtime = "OpenCode Desktop 2.6.7"
+result = "草稿被改写为清晰表达；按钮变为渐淡的撤回图标，点击可恢复润色前的草稿。"
+
+[hero_art]
+light = "design/hero-light.svg"
+dark = "design/hero-dark.svg"
+alt = "首图（界面示意）：OpenCode Desktop 底部输入框里，原始口语草稿「登录接口报错了帮我看看怎么回事」旁的模型选择器右侧，描边星芒按钮高亮并显示加载环；下一帧草稿变为「请帮我排查登录接口报错的原因，并说明问题可能出在哪里。」，右侧撤回按钮与「撤回润色（5s）」提示渐淡。底部标注：跟随当前模型 / 自定义端点 · 确定性防改偏 · 5 秒一键撤回 · 钥匙串存 Key。"

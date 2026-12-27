@@ -2,9 +2,22 @@
   "name": "opencode-prompt-polish",
   "version": "0.2.1",
   "description": "Desktop OpenCode plugin: polish or expand a composer draft with a five-second undo, keychain-backed API keys and local usage statistics.",
-  "private": true,
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hzaeonai/opencode-prompt-polish.git"
+  },
+  "homepage": "https://github.com/hzaeonai/opencode-prompt-polish#readme",
+  "bugs": {
+    "url": "https://github.com/hzaeonai/opencode-prompt-polish/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "prompt-polish",
+    "composer"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./rpc": "./src/rpc.ts",
@@ -13,7 +26,6 @@
   "files": [
     "src",
     "gui",
-    "locales",
     "README.md",
     "LICENSE"
   ],
@@ -24,6 +36,9 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.6.7 <3.0.0"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",

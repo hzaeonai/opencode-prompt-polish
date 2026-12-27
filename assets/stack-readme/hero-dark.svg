@@ -1,0 +1,142 @@
+<!-- stack-readme:generated -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" role="img" aria-labelledby="hero-title hero-desc">
+<title id="hero-title">opencode-prompt-polish · 把口语草稿润色成清晰指令</title>
+<desc id="hero-desc">首图（界面示意）：OpenCode Desktop 底部输入框里，原始口语草稿「登录接口报错了帮我看看怎么回事」旁的模型选择器右侧，描边星芒按钮高亮并显示加载环；下一帧草稿变成「请帮我排查登录接口报错的原因，并说明问题可能出在哪里。」，右侧撤回按钮与「撤回润色（5s）」提示渐淡。底部标注：跟随当前模型 / 自定义端点 · 确定性防改偏 · 5 秒一键撤回 · 钥匙串存 Key。</desc>
+<defs>
+  <linearGradient id="darkBg" x1="0" y1="0" x2="960" y2="600" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#0B081B"/><stop offset=".55" stop-color="#120E29"/><stop offset="1" stop-color="#1A1234"/>
+  </linearGradient>
+  <radialGradient id="darkGlowA" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#7250FF" stop-opacity=".42"/><stop offset="1" stop-color="#7250FF" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="darkGlowB" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#FF8A6B" stop-opacity=".13"/><stop offset="1" stop-color="#FF8A6B" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="darkGlowC" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#5B8CFF" stop-opacity=".20"/><stop offset="1" stop-color="#5B8CFF" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="darkHalo" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#A78BFF" stop-opacity=".42"/><stop offset=".55" stop-color="#A78BFF" stop-opacity=".22"/><stop offset="1" stop-color="#A78BFF" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="darkGoldHalo" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#FFD07A" stop-opacity=".36"/><stop offset="1" stop-color="#FFD07A" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="darkMark" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#7C5CFF"/><stop offset="1" stop-color="#D46CFF"/>
+  </linearGradient>
+  <linearGradient id="darkAccentText" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#B49CFF"/><stop offset="1" stop-color="#F0ABFC"/>
+  </linearGradient>
+  <linearGradient id="darkGold" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#FFD07A"/><stop offset="1" stop-color="#FF9E6B"/>
+  </linearGradient>
+  <linearGradient id="darkUndoFade" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#C9B5FF" stop-opacity=".95"/><stop offset="1" stop-color="#C9B5FF" stop-opacity=".38"/>
+  </linearGradient>
+  <linearGradient id="darkTooltip" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#F8F3FF" stop-opacity=".96"/><stop offset="1" stop-color="#D9C9FF" stop-opacity=".66"/>
+  </linearGradient>
+  <pattern id="darkDots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1.05" fill="#B9A6FF"/>
+  </pattern>
+  <clipPath id="darkCanvas"><rect width="960" height="600" rx="28"/></clipPath>
+  <filter id="darkWindowShadow" x="-10%" y="-25%" width="120%" height="170%">
+    <feDropShadow dx="0" dy="13" stdDeviation="13" flood-color="#000000" flood-opacity=".55"/>
+  </filter>
+  <filter id="darkCursorShadow" x="-60%" y="-40%" width="260%" height="240%">
+    <feDropShadow dx="0" dy="1.6" stdDeviation="1.6" flood-color="#120B30" flood-opacity=".38"/>
+  </filter>
+  <filter id="darkTooltipShadow" x="-20%" y="-30%" width="140%" height="180%">
+    <feDropShadow dx="0" dy="3" stdDeviation="3.2" flood-color="#130B32" flood-opacity=".38"/>
+  </filter>
+</defs>
+<g clip-path="url(#darkCanvas)">
+  <rect width="960" height="600" fill="url(#darkBg)"/>
+  <rect width="960" height="600" fill="url(#darkDots)" opacity=".13"/>
+  <circle cx="835" cy="76" r="330" fill="url(#darkGlowA)"/>
+  <circle cx="112" cy="560" r="300" fill="url(#darkGlowB)"/>
+  <circle cx="498" cy="268" r="300" fill="url(#darkGlowC)"/>
+</g>
+<rect x="0.6" y="0.6" width="958.8" height="598.8" rx="27.4" fill="none" stroke="#2D2552"/>
+<g font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif">
+<rect x="64" y="31" width="30" height="30" rx="9" fill="url(#darkMark)"/>
+<g transform="translate(69.1 36.1) scale(0.83)" fill="none" stroke="#FFFFFF" stroke-width="2.470" stroke-linecap="round" stroke-linejoin="round" opacity="1.0"><path d="M10 2.8Q11.4 10.1 18.2 11.5Q11.4 12.9 10 20.2Q8.6 12.9 1.8 11.5Q8.6 10.1 10 2.8Z"/><path d="M19.5 1.8Q20.2 4.3 22.8 5Q20.2 5.7 19.5 8.2Q18.8 5.7 16.2 5Q18.8 4.3 19.5 1.8Z"/></g>
+<text x="105" y="53" font-size="18.2" font-weight="700" fill="#F8F4FF" font-family="'Helvetica Neue','Arial','PingFang SC',sans-serif" letter-spacing="-.1">Prompt Polish</text>
+<circle cx="236" cy="47" r="2.1" fill="#A88BFF" opacity=".8"/>
+<text x="248" y="52" font-size="11.6" font-weight="500" fill="#8D84AD" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">opencode-prompt-polish</text>
+<rect x="667" y="32" width="229" height="28" rx="14" fill="#1D1738" stroke="#3A2E63" stroke-width="1"/>
+<text x="781.5" y="50.2" font-size="10.3" font-weight="700" fill="#CEC0FF" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle" letter-spacing=".55">OPENCODE DESKTOP · 原生输入框插件</text>
+<text x="64" y="104" font-size="43" font-weight="800" fill="#F8F4FF" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif" letter-spacing="-.4">把口语草稿，润色成<tspan fill="url(#darkAccentText)">清晰指令</tspan>。</text>
+<path d="M452 118 C 500 124, 572 112, 630 117" fill="none" stroke="url(#darkGold)" stroke-width="5.2" stroke-linecap="round" opacity=".9"/>
+<text x="66" y="134" font-size="15.6" font-weight="500" fill="#B6ACD4">在 OpenCode Desktop 的输入框里，一颗星芒把草稿变清楚。</text>
+<circle cx="813" cy="88" r="58" fill="url(#darkGoldHalo)"/>
+<g transform="translate(798 71) rotate(-8 18 18)">
+<path d="M18 0 Q18 18 36 18 Q18 18 18 36 Q18 18 0 18 Q18 18 18 0Z" fill="url(#darkGold)"/>
+</g>
+<path d="M773 69 Q773 78 782 78 Q773 78 773 87 Q773 78 764 78 Q773 78 773 69Z" fill="#A88BFF" opacity=".9"/>
+<path d="M840 95 Q840 101 846 101 Q840 101 840 107 Q840 101 834 101 Q840 101 840 95Z" fill="#A88BFF" opacity=".72"/>
+<circle cx="850" cy="68" r="2" fill="#FFD07A" opacity=".9"/><circle cx="768" cy="101" r="1.7" fill="#FFD07A" opacity=".8"/>
+</g>
+<g filter="url(#darkWindowShadow)">
+<rect x="64" y="154" width="832" height="158" rx="20" fill="#17122E" stroke="#352B5E" stroke-width="1.2"/>
+</g>
+<line x1="65" y1="190" x2="895" y2="190" stroke="#292148" stroke-width="1"/>
+<circle cx="88" cy="172" r="4.7" fill="#FF7773"/>
+<circle cx="106" cy="172" r="4.7" fill="#FFC45A"/>
+<circle cx="124" cy="172" r="4.7" fill="#3FDD9D"/>
+<text x="142" y="176.4" font-size="12.4" font-weight="600" fill="#AFA3D0" font-family="'Helvetica Neue','Arial','PingFang SC',sans-serif">OpenCode Desktop</text>
+<rect x="718" y="161" width="156" height="23" rx="11.5" fill="#251C4B" stroke="#44357B" stroke-width="1"/>
+<circle cx="732" cy="172.5" r="2.6" fill="#D6C7FF"/>
+<text x="743" y="176.2" font-size="11.4" font-weight="600" fill="#D6C7FF">原始草稿 · 点击星芒</text>
+<rect x="80" y="200" width="800" height="98" rx="14" fill="#1D1739" stroke="#302653" stroke-width="1"/>
+<text x="102" y="236" font-size="21" font-weight="500" fill="#F6F1FF">登录接口报错了帮我看看怎么回事</text>
+<rect x="422.5" y="218" width="2.1" height="23" rx="1" fill="#A88BFF"/>
+<circle cx="102" cy="270" r="7.2" fill="none" stroke="#958AB9" stroke-width="1.5"/>
+<path d="M102 266.4v7.2 M98.4 270h7.2" fill="none" stroke="#958AB9" stroke-width="1.5" stroke-linecap="round"/>
+<rect x="706" y="255.0" width="112" height="30" rx="8" fill="#241D46" stroke="#3B3069" stroke-width="1"/>
+<text x="720" y="274.4" font-size="12.8" font-weight="600" fill="#DCD2FA">当前模型</text>
+<path d="M792 267.8l4.4 4.5l4.4 -4.5" fill="none" stroke="#A396C9" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="694" y1="262" x2="694" y2="278" stroke="#292148" stroke-width="1"/>
+<circle cx="842" cy="270" r="41" fill="url(#darkHalo)"/>
+<circle cx="842" cy="270" r="30" fill="none" stroke="#A78BFF" stroke-width="1.4" opacity=".28"/>
+<circle cx="842" cy="270" r="24.5" fill="none" stroke="#A78BFF" stroke-width="2.1" opacity=".22"/>
+<path d="M 842 245.5 A 24.5 24.5 0 1 1 821.5 283.7" fill="none" stroke="#E1D3FF" stroke-width="2.4" stroke-linecap="round" opacity=".95"/>
+<rect x="826" y="254" width="32" height="32" rx="10" fill="#2E2358" stroke="#B7A1FF" stroke-width="1.4"/>
+<g transform="translate(830 258) scale(1.0)" fill="none" stroke="#E1D3FF" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round" opacity="1.0"><path d="M10 2.8Q11.4 10.1 18.2 11.5Q11.4 12.9 10 20.2Q8.6 12.9 1.8 11.5Q8.6 10.1 10 2.8Z"/><path d="M19.5 1.8Q20.2 4.3 22.8 5Q20.2 5.7 19.5 8.2Q18.8 5.7 16.2 5Q18.8 4.3 19.5 1.8Z"/></g>
+<g transform="translate(846.5 276.5) scale(1.06)" filter="url(#darkCursorShadow)"><path d="M0 0V15.4L4.2 11.7L6.9 17.6L9.9 16.2L7.2 10.3H12.5Z" fill="#F7F2FF" stroke="#1B1435" stroke-width="1.35" stroke-linejoin="round"/></g>
+<g filter="url(#darkWindowShadow)">
+<rect x="64" y="338" width="832" height="158" rx="20" fill="#17122E" stroke="#352B5E" stroke-width="1.2"/>
+</g>
+<line x1="65" y1="374" x2="895" y2="374" stroke="#292148" stroke-width="1"/>
+<circle cx="88" cy="356" r="4.7" fill="#FF7773"/>
+<circle cx="106" cy="356" r="4.7" fill="#FFC45A"/>
+<circle cx="124" cy="356" r="4.7" fill="#3FDD9D"/>
+<text x="142" y="360.4" font-size="12.4" font-weight="600" fill="#AFA3D0" font-family="'Helvetica Neue','Arial','PingFang SC',sans-serif">OpenCode Desktop</text>
+<rect x="705" y="345" width="169" height="23" rx="11.5" fill="#103A30" stroke="#1F725E" stroke-width="1"/>
+<circle cx="719" cy="356.5" r="5" fill="#86F4CD" opacity=".18"/>
+<path d="M716.6 356.7 l1.8 1.9 l3 -3.4" fill="none" stroke="#86F4CD" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="730" y="360.2" font-size="11.4" font-weight="600" fill="#86F4CD">润色结果 · 5 秒内可撤回</text>
+<rect x="80" y="384" width="800" height="98" rx="14" fill="#1D1739" stroke="#302653" stroke-width="1"/>
+<text x="102" y="420" font-size="21" font-weight="500" fill="#F8F4FF">请帮我排查登录接口报错的原因，并说明问题可能出在哪里。</text>
+<circle cx="102" cy="454" r="7.2" fill="none" stroke="#958AB9" stroke-width="1.5"/>
+<path d="M102 450.4v7.2 M98.4 454h7.2" fill="none" stroke="#958AB9" stroke-width="1.5" stroke-linecap="round"/>
+<rect x="706" y="439.0" width="112" height="30" rx="8" fill="#241D46" stroke="#3B3069" stroke-width="1"/>
+<text x="720" y="458.4" font-size="12.8" font-weight="600" fill="#DCD2FA">当前模型</text>
+<path d="M792 451.8l4.4 4.5l4.4 -4.5" fill="none" stroke="#A396C9" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="694" y1="446" x2="694" y2="462" stroke="#292148" stroke-width="1"/>
+<rect x="826" y="438" width="32" height="32" rx="10" fill="#28204A" stroke="#40336C" stroke-width="1.1" opacity=".78"/>
+<g transform="translate(830 442) scale(1.0)" fill="none" stroke="url(#darkUndoFade)" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></g>
+<circle cx="865" cy="454" r="2.5" fill="#BBA8FF" opacity=".24"/>
+<circle cx="873" cy="454" r="1.8" fill="#BBA8FF" opacity=".12"/>
+<g opacity=".93">
+<rect x="746" y="392" width="132" height="29" rx="9" fill="url(#darkTooltip)" filter="url(#darkTooltipShadow)"/>
+<path d="M836 420 L842 427.5 L848 420 Z" fill="#E7DBFF" opacity=".78"/>
+<text x="812.0" y="411.3" font-size="13" font-weight="600" fill="#201640" text-anchor="middle">撤回润色（5s）</text>
+</g>
+<g>
+  <rect x="104" y="526" width="752" height="40" rx="20" fill="#17122D" fill-opacity=".72" stroke="#302657" stroke-width="1"/>
+  <g transform="translate(116 539) scale(0.59)" fill="none" stroke="#FFD07A" stroke-width="3.220" stroke-linecap="round" stroke-linejoin="round" opacity="1.0"><path d="M10 2.8Q11.4 10.1 18.2 11.5Q11.4 12.9 10 20.2Q8.6 12.9 1.8 11.5Q8.6 10.1 10 2.8Z"/><path d="M19.5 1.8Q20.2 4.3 22.8 5Q20.2 5.7 19.5 8.2Q18.8 5.7 16.2 5Q18.8 4.3 19.5 1.8Z"/></g>
+  <text x="480" y="551.8" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif" font-size="15.4" font-weight="600" fill="#D1C6ED" text-anchor="middle"><tspan fill="#C9B4FF" font-weight="700">跟随当前模型 / 自定义端点</tspan><tspan fill="#8D84AD" font-weight="700" dx="7">·</tspan><tspan dx="7">确定性防改偏</tspan><tspan fill="#8D84AD" font-weight="700" dx="7">·</tspan><tspan dx="7">5 秒一键撤回</tspan><tspan fill="#8D84AD" font-weight="700" dx="7">·</tspan><tspan dx="7">钥匙串存 Key</tspan></text>
+  <path d="M838 538 Q838 545 845 545 Q838 545 838 552 Q838 545 831 545 Q838 545 838 538Z" fill="#FFD07A" opacity=".85"/>
+</g>
+</svg>
