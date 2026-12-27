@@ -1,6 +1,6 @@
 {
   "name": "opencode-prompt-polish",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Desktop OpenCode plugin: polish or expand a composer draft with a five-second undo, keychain-backed API keys and local usage statistics.",
   "type": "module",
   "license": "MIT",

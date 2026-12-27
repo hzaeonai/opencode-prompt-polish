@@ -91,6 +91,32 @@ test("default variant is omitted rather than guessed, and expand uses its own pr
   assert.equal("variant" in received.model, false)
 })
 
+test("a lightly rewritten expand response is reported as insufficient instead of silent success", async () => {
+  const backend = new PromptPolishBackend({
+    storage: memoryStorage(),
+    experimental: {
+      generate: {
+        async text() {
+          return { text: "请帮我看看登录的问题。" }
+        },
+      },
+    },
+  })
+  const result = await backend.refine({
+    text: "登录坏了，帮我看看",
+    action: "expand",
+    selection: { providerID: "openai", modelID: "gpt-x" },
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.text, "")
+  assert.equal(result.action, "expand")
+  assert.match(result.error, /没有形成明显扩写/)
+  const usage = await backend.getUsage("all")
+  assert.equal(usage.requests, 1)
+  assert.equal(usage.successes, 0)
+  assert.equal(usage.failures, 1)
+})
+
 test("progressively missing model or unavailable native API leaves the draft untouched with a clear error", async () => {
   let called = false
   const unavailable = new PromptPolishBackend({ storage: memoryStorage() })

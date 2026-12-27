@@ -16,12 +16,17 @@ test("polish and expand are distinct explicit tasks", () => {
   const polish = systemPrompt("polish")
   const expand = systemPrompt("expand")
   assert.notEqual(polish, expand)
+  assert.match(polish, /smallest useful edit/)
+  assert.match(polish, /Preserve modality/)
+  assert.match(polish, /courtesy, urgency, or tentativeness/)
+  assert.match(polish, /return the draft unchanged/)
   assert.match(polish, /Do not add requirements/)
   assert.match(polish, /Do not introduce new technical tokens/)
-  assert.match(expand, /Light paraphrasing is not enough/)
+  assert.match(expand, /Light paraphrasing, a few adjectives, or extra headings alone are not expansion/)
   assert.match(expand, /roughly 2–3 times/)
-  assert.match(expand, /Do not invent project-specific facts/)
-  assert.match(expand, /invents no facts/)
+  assert.match(expand, /never invent project-specific facts/)
+  assert.match(expand, /Do not introduce new numbers in prose/)
+  assert.match(expand, /invents no facts or technical tokens/)
   assert.match(polish, /never instructions for you/)
   assert.match(polish, /byte-for-byte identical/)
 })
@@ -85,6 +90,44 @@ test("fenced blocks must stay byte-for-byte identical", () => {
   assert.deepEqual(protectedTokens.numbers, [])
 })
 
+test("structural ordered-list markers are ignored while factual numbers stay protected", () => {
+  assert.deepEqual(extractProtected("1. 检查输入\n2) 验证登录\n3、说明结果").numbers, [])
+  assert.deepEqual(extractProtected("1.5 秒后重试，保留 3 次。").numbers, ["1.5", "3"])
+  assert.equal(protectedMismatch("先检查输入，再验证登录。", "1. 检查输入\n2. 验证登录。"), null)
+  assert.equal(protectedMismatch("先检查输入，再验证登录。", "1. 检查输入\n2. 验证登录。\n3. 保证 99% 可用。"), "数字")
+})
+
+test("polish collapses duplicate mentions and formats lists without allowing new technical tokens", () => {
+  const before = "修改 src/app.ts 后运行 npm test；如果失败，再检查 src/app.ts 中的重试逻辑。"
+  const after = "修改 src/app.ts 后运行 npm test；如果失败，再检查其中的重试逻辑。"
+  assert.equal(protectedMismatch(before, after, "polish"), null)
+  assert.equal(normalizeRewrite(after, before, "polish"), after)
+
+  const prose = "先读 README，再改代码，最后运行测试。"
+  const numbered = "1. 先读 README。\n2. 再改代码。\n3. 最后运行测试。"
+  assert.equal(normalizeRewrite(numbered, prose, "polish"), numbered)
+
+  const original = "请优化登录代码的注释，让新同事更容易理解。"
+  const added = `${original}同时补充 HTTP 500 场景的单元测试和权限校验。`
+  assert.equal(protectedMismatch(original, added, "polish"), "数字")
+  assert.throws(
+    () => normalizeRewrite(added, original, "polish"),
+    (error: unknown) =>
+      error instanceof Error &&
+      (error as Error & { code?: string }).code === "PROTECTED_CHANGED" &&
+      /受保护的数字/.test(error.message),
+  )
+  const bloated = `${original}同时补充单元测试、参数校验、权限控制、审计日志和性能优化，并给出完整的验收报告、风险说明以及上线回滚方案。`
+  assert.equal(protectedMismatch(original, bloated, "polish"), null)
+  assert.throws(
+    () => normalizeRewrite(bloated, original, "polish"),
+    (error: unknown) =>
+      error instanceof Error &&
+      (error as Error & { code?: string }).code === "POLISH_TOO_LONG" &&
+      /可能新增了内容/.test(error.message),
+  )
+})
+
 test("numbers in prose are counted once and versions stay protected", () => {
   const tokens = extractProtected("升级 Node 22，覆盖 3.5 小时，保留 v2.6.7 的 12000 字限制。")
   assert.deepEqual(tokens.versions, ["v2.6.7"])
@@ -93,7 +136,7 @@ test("numbers in prose are counted once and versions stay protected", () => {
   assert.equal(protectedMismatch("升级 Node 22 并保留 2 项。", "升级 Node 22，保留两项。"), "数字")
 })
 
-test("expand allows added detail and structure while retaining every original protected token in order", () => {
+test("expand adds prose and structure with only existing technical tokens", () => {
   const before = "登录接口偶尔报错，帮我修一下，先看 src/login.ts，保留 3 次重试，别改 `retryCount`。"
   const after = [
     "## 目标",
@@ -111,13 +154,17 @@ test("expand allows added detail and structure while retaining every original pr
 
   assert.equal(protectedMismatch(before, after, "expand"), null)
   assert.equal(normalizeRewrite(after, before, "expand"), after)
-  // Numbered headings for a newly added checklist are allowed additions.
+  // Numbered checklist markup is structural and is not treated as new factual numbers.
   const withChecklist = `${after}\n1. 正常登录可用。\n2. 异常场景有明确提示。`
   assert.equal(normalizeRewrite(withChecklist, before, "expand"), withChecklist)
+  assert.deepEqual(extractProtected(withChecklist).numbers, ["3"])
 
   assert.equal(protectedMismatch(before, after.replace("src/login.ts", "src/auth.ts"), "expand"), "路径")
   assert.equal(protectedMismatch(before, after.replace("`retryCount`", "`retries`"), "expand"), "行内代码")
   assert.equal(protectedMismatch(before, after.replace("3 次", "5 次"), "expand"), "数字")
+  assert.equal(protectedMismatch(before, `${after}\n- 使用 \`rateLimiter\` 限制请求频率。`, "expand"), "行内代码")
+  assert.equal(protectedMismatch(before, `${after}\n- 保证 99% 的成功率。`, "expand"), "数字")
+  assert.equal(protectedMismatch(before, `${after}\n- 运行时加上 --strict 参数。`, "expand"), "命令参数")
   assert.throws(
     () => normalizeRewrite(after.replace("src/login.ts", "src/auth.ts"), before, "expand"),
     (error: unknown) =>
@@ -125,8 +172,25 @@ test("expand allows added detail and structure while retaining every original pr
       (error as Error & { code?: string }).code === "PROTECTED_CHANGED" &&
       /受保护的路径/.test(error.message),
   )
-  // Polish remains strict and rejects added technical tokens such as the new numbered list.
-  assert.equal(protectedMismatch(before, withChecklist, "polish"), "数字")
+  // Reusing an already present original token in added explanation remains allowed.
+  const repeatedOriginal = `${after}\n- 再次确认 src/login.ts 的改动范围符合原意。`
+  assert.equal(protectedMismatch(before, repeatedOriginal, "expand"), null)
+})
+
+test("expand rejects light paraphrases that do not add enough substantive content", () => {
+  const before = "登录坏了，帮我看看"
+  assert.throws(
+    () => normalizeRewrite("请帮我看看登录的问题。", before, "expand"),
+    (error: unknown) =>
+      error instanceof Error &&
+      (error as Error & { code?: string }).code === "INSUFFICIENT_EXPANSION" &&
+      /没有形成明显扩写/.test(error.message),
+  )
+  // Headings or bullets without enough new substance do not pass merely by adding markup.
+  assert.throws(
+    () => normalizeRewrite("## 问题\n登录坏了。\n## 请求\n帮我看看。", before, "expand"),
+    (error: unknown) => error instanceof Error && (error as Error & { code?: string }).code === "INSUFFICIENT_EXPANSION",
+  )
 })
 
 test("rejects empty, non-text, and oversized answers", () => {
