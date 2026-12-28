@@ -5,7 +5,7 @@
 
 <p><strong>OpenCode Desktop 提示词润色插件：点一下模型选择器旁的描边星芒，润色或扩写草稿；5 秒内可一键撤回。</strong></p>
 
-<p><a href="#quick-start">快速开始</a> &nbsp;·&nbsp; <a href="#features">核心能力</a> &nbsp;·&nbsp; <a href="#settings">模式与设置</a> &nbsp;·&nbsp; <a href="#safety">保护与边界</a> &nbsp;·&nbsp; <a href="#structure">项目结构</a> &nbsp;·&nbsp; <a href="#development">开发</a></p>
+<p><a href="#quick-start">快速开始</a> &nbsp;·&nbsp; <a href="#features">核心能力</a> &nbsp;·&nbsp; <a href="#settings">模式与设置</a> &nbsp;·&nbsp; <a href="#safety">保护与边界</a> &nbsp;·&nbsp; <a href="#structure">项目结构</a> &nbsp;·&nbsp; <a href="#development">开发</a> &nbsp;·&nbsp; <a href="#compatibility">升级兼容</a></p>
 
 <!-- stack-readme:metadata -->
 <p>
@@ -89,8 +89,8 @@
 - **质量阈值**：按各语言文字/数字字符计实质长度，不计空白、标点与格式。润色结果比原文实质增加超过 `max(32, 原文 25%)` 时，可能夹带新内容而拒绝写回；扩写需比原文实质增加至少 `min(320, max(20, 原文 20%))`，否则明确提示未形成明显扩写。阈值只能拦住明显膨胀或近义改写，语义等价与情态、语气保持还依赖扩写前的语义清单、生成后的逐条对照、结果预览与 5 秒撤回。
 - **密钥**：桌面端写入系统钥匙串，服务端只在内存持有（同一服务进程内所有工作区插件实例共享同一份运行时 Key，不落盘、不写存储/日志/错误）；Key 状态只经 `apiKeySet` 布尔回传，上限 2560 UTF-8 字节。钥匙串不可用改用 `OPENCODE_PROMPT_POLISH_API_KEY`（需在 Server 进程）；旧 `apiKeyEnv` 被忽略并在下次保存移除。
 - **网络与脱敏**：自定义请求不跟随重定向；带 Key 仅允许 HTTPS 或回环 HTTP（`localhost`、`*.localhost`、`::1`、严格完整四段 `127.0.0.0/8`），拒绝 `127.` 前缀伪装与远端明文 HTTP；上游错误展示前遮盖 Key、`Bearer` 与常见认证字段。
-- **用量隐私**：草稿与提示词会发给所选模型供应商或自定义端点；统计只记插件发起的模型调用与每日聚合数字，不存草稿、Key 或逐条请求，统计失败不影响润色。响应有真实 `usage` 才精确；原生 `generate.text` 只返回 `{ text }`，Token 为估算值，不是供应商账单。
-- **实验与范围**：原生调用与插件 UI 属 OpenCode 实验接口，升级后需复验。仅支持 Desktop，TUI 暂不实现；不含打包、签名与自动更新。
+- **用量隐私**：草稿与提示词会发给所选模型供应商或自定义端点；统计只记插件发起的模型调用与每日聚合数字，不存草稿、Key 或逐条请求，统计失败不影响润色。响应有真实 `usage` 才精确；原生 `experimental.generate.text`（及旧别名 `generate.text`）只返回 `{ text }`，Token 为估算值，不是供应商账单。
+- **实验与范围**：插件 UI 与宿主原生生成入口属于易变的 OpenCode V2 接口，升级后需复验；生成入口迁移与各降级边界见[升级兼容策略](#compatibility)。仅支持 Desktop，TUI 暂不实现；不含打包、签名与自动更新。
 
 <a name="structure"></a>
 
@@ -104,16 +104,18 @@ opencode-prompt-polish/
 ├── tsconfig.json
 ├── README.md / AGENTS.md / LICENSE
 ├── src/                     # Server Half：业务逻辑与 RPC
-│   ├── index.ts             # Server 入口；注册 RPC。
-│   ├── rpc.ts               # RPC 契约与校验：getSettings / updateSettings / resetSettings / setApiKey / getUsage / refine。
-│   ├── service.ts           # 设置持久化、模型路由、超时 / 取消、Key 内存恢复、用量与写回。
+│   ├── compat.ts            # 宿主能力探测、safe storage、RPC 定义/注册与清理句柄兼容。
+│   ├── index.ts             # Server 入口；探测宿主、初始化后端并独立注册 RPC，能力缺失时降级完成 setup。
+│   ├── rpc.ts               # RPC 契约与校验（经 compat 构建）：getSettings / updateSettings / resetSettings / setApiKey / getUsage / refine。
+│   ├── service.ts           # 设置持久化、模型路由（新生成路径优先、旧别名回退）、超时 / 取消、Key 内存恢复、用量与写回。
 │   ├── prompt.ts            # 提示词、输出清洗、受保护 token 提取与确定性对比。
 │   ├── custom.ts            # OpenAI 兼容 Chat Completions 请求、usage 提取、截断拒绝、超时取消。
 │   ├── settings.ts          # 设置默认值、归一化与校验；Key 限制与带 Key 的 HTTPS / 回环白名单。
 │   ├── usage.ts             # 每日调用 / Token 聚合、本机时区区间汇总与字符估算。
 │   └── errors.ts            # PromptPolishError、单行错误描述与密钥 / 认证信息脱敏。
 ├── gui/                     # GUI Half：原生界面、状态机与钥匙串
-│   ├── init.ts              # 原生按钮、设置页、/prompt-polish、RPC 与钥匙串同步。
+│   ├── compat.ts            # GUI 运行契约守卫：探测 ctx 原语与宿主服务方法，不匹配时禁用窗口 UI 而不抛错。
+│   ├── init.ts              # 原生按钮、设置页、/prompt-polish、RPC、钥匙串同步与 task.spawn 运行时检查。
 │   ├── state.ts             # 撤回纯状态机：5 秒窗口、渐淡与快照恢复。
 │   ├── key-sync.ts          # 热重载 Key 同步纯策略：重连 / 按需恢复与缓存防重放。
 │   ├── utf8.ts              # GUI 沙箱纯 JS UTF-8 字节计数，对齐服务端 2560 字节上限。
@@ -144,11 +146,11 @@ npm run typecheck   # 仅类型检查
 
 ## 升级兼容策略
 
-- **已验证宿主**：OpenCode Desktop 2.6.7（`@opencode/plugin` 2.6.7，清单声明 `contract = "1.22"`，宿主随包类型为 1.23）。`peerDependencies` 保持 `>=2.6.7 <3.0.0`：2.x 内通过运行时探测兼容，3.0 需实机复验后再放宽声明。
-- **生成接口迁移**：默认模式优先调用当前 `ctx.experimental.generate.text`，并保留 2.x 已标记废弃的 `ctx.generate.text` 作为旧宿主回退；两者都不可用时返回可读的 `NATIVE_UNAVAILABLE` 提示并建议切到自定义模式，不抛异常。自定义模式只依赖插件自己的 HTTP 客户端，不依赖该实验接口。
-- **服务端降级**：`src/compat.ts` 探测存储、RPC 与生成入口。完整存储保留宿主读写错误语义；缺失/半安装存储退回进程内存（设置本次进程有效、不持久化）。RPC 定义兼容命名空间/默认导出/直接 `define`；缺失或注册失败仅禁用桌面控件，`setup` 仍正常完成并记录 `[opencode-prompt-polish]` 日志。清理句柄兼容函数与 `{ dispose }`。
-- **桌面端**：`gui/compat.ts` 在 `defineWindow` 回调最前面核对 `ctx` 原语与 `Server/Composer/App/Tabs/Layout/Toast/Menu/Secrets` 的实际方法；宿主 GUI 契约变化时禁用本插件的窗口 UI，不让异常穿透到桌面宿主。
-- **升级复验**：`npm run check` 覆盖类型检查、69 项单测（含降级与旧生成别名用例）和 GUI 契约探针；升级 OpenCode 后还需真实桌面冒烟一次润色/扩写、5 秒撤回、自定义模式与钥匙串读写，并关注 `@opencode/client` 类型中的 `@deprecated ... Removed in the next minor`。
+- **已验证宿主**：OpenCode Desktop 2.6.7（`@opencode/plugin` 2.6.7；插件清单声明 `contract = "1.22"`，已安装宿主随附的 GUI 类型为 contract 1.23）。`peerDependencies` 保持 `>=2.6.7 <3.0.0`：2.x 内通过运行时探测兼容，3.0 需实机复验后再放宽声明。当前已在真实桌面验证设置页读取、自定义模式润色/写回与 5 秒撤回；默认原生模型路径与各降级分支由模拟宿主回归测试覆盖。
+- **生成接口迁移**：默认「当前模型」模式优先调用 `ctx.experimental.generate.text`，并保留已标记 `@deprecated` 的 `ctx.generate.text` 作为旧宿主回退；调用时保留属主对象，避免依赖 `this` 的方法失效。两者都不可用时，`refine` 返回 `ok: false` 与可读错误（内部错误码 `NATIVE_UNAVAILABLE`），建议切到自定义模式，不让异常穿透 RPC，也不改动草稿。自定义模式只依赖插件自己的 HTTP 客户端，不依赖该实验接口。
+- **服务端降级**：`src/compat.ts` 探测存储、RPC 与两套生成入口，兼容函数形态的宿主服务代理。完整存储保留宿主读写错误语义；缺失或不完整存储退回进程内存并记录 `[opencode-prompt-polish]` 告警（设置仅本次进程有效、不持久化）。RPC 定义兼容命名空间导出、默认导出和直接 `define`；缺失或注册失败只禁用桌面控件，`setup` 仍正常返回。清理句柄兼容函数与 `{ dispose }`，清理抛错只记录告警。
+- **桌面端**：`gui/compat.ts` 在 `defineWindow` 回调最前面核对实际用到的 `ctx` 原语与 `Server/Composer/App/Tabs/Layout/Toast/Menu/Secrets` 方法，同时检查全局 `task.spawn` 可用；宿主 GUI 契约变化时只禁用本插件的窗口 UI 并写告警，不让异常穿透到桌面宿主，服务端 RPC 与设置层仍保持加载。
+- **升级复验**：`npm run check` 覆盖 server + GUI 类型检查、69 项单测（含兼容降级、旧生成别名回退与 GUI 契约探针）。升级 OpenCode 后仍需真实桌面冒烟一次润色/扩写、5 秒撤回、自定义模式与钥匙串读写，并关注 `@opencode/client` 类型中的 `@deprecated ... Removed in the next minor`。
 
 <a name="license"></a>
 
