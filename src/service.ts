@@ -62,14 +62,19 @@ interface NativeGenerateInput {
   prompt: string
 }
 
+interface NativeGenerateOwner {
+  text?: (input: NativeGenerateInput) => Promise<{ text?: unknown }>
+}
+
 export interface BackendContext {
   options?: unknown
   storage: StorageLike
+  /** Current host location for stateless text generation. */
   experimental?: {
-    generate?: {
-      text?: (input: NativeGenerateInput) => Promise<{ text?: unknown }>
-    }
+    generate?: NativeGenerateOwner
   }
+  /** Deprecated 2.x alias kept as a fallback for hosts that predate the experimental namespace move. */
+  generate?: NativeGenerateOwner
 }
 
 /** How long a keyless 401 waits for a hot-reloaded GUI to restore the server's memory-only key. */
@@ -322,8 +327,18 @@ export class PromptPolishBackend {
     if (!selection) {
       throw new PromptPolishError("当前输入框没有可用的模型选择，请先选择模型或切换到自定义模式。", "MODEL_UNAVAILABLE")
     }
-    const owner = this.ctx.experimental?.generate
-    const generate = owner?.text
+    // OpenCode 2.6.x exposes both ctx.experimental.generate.text (preferred) and the
+    // deprecated ctx.generate.text alias, which is scheduled for removal. Prefer the new
+    // path and fall back to the legacy alias so the plugin spans the host migration.
+    let owner: NativeGenerateOwner | undefined
+    let generate: NativeGenerateOwner["text"]
+    for (const candidate of [this.ctx.experimental?.generate, this.ctx.generate]) {
+      if (candidate && typeof candidate.text === "function") {
+        owner = candidate
+        generate = candidate.text
+        break
+      }
+    }
     if (!owner || typeof generate !== "function") {
       throw new PromptPolishError("当前 OpenCode 版本不支持跟随输入框模型，请切换到自定义模式或升级 OpenCode。", "NATIVE_UNAVAILABLE")
     }

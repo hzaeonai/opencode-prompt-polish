@@ -17,6 +17,7 @@ import {
   type Phase,
 } from "./state"
 import { canResyncKey, shouldSyncAfterRead, shouldSyncBeforeCustomRefine, shouldUploadKeychainSecret } from "./key-sync"
+import { resolveWindowContract } from "./compat"
 import { utf8ByteLength } from "./utf8"
 
 const RPC_ID = "opencode-prompt-polish"
@@ -224,7 +225,48 @@ const TRIGGER_TEXT: UiTextProps = {
 const ACTION_TRIGGER_KEY = "prompt-polish-action-trigger"
 const MODE_TRIGGER_KEY = "prompt-polish-mode-trigger"
 
+// Host primitives and service methods this desktop window relies on. The Desktop GUI
+// contract is experimental; probing it first turns an upstream rename or capability
+// change into a disabled window (server RPC and settings stay loaded) instead of a throw.
+const WINDOW_CONTRACT = {
+  primitives: [
+    "GetService",
+    "CreateSignal",
+    "CreateEditor",
+    "AddSlot",
+    "AddSettingsPage",
+    "AddCommand",
+    "Disposing.Connect",
+  ],
+  services: {
+    Server: ["IsLive", "RpcAsync", "Connected.Connect"],
+    Composer: [
+      "Active",
+      "Directory",
+      "InsertText",
+      "Model",
+      "SetText",
+      "Submitted.Connect",
+      "Text",
+      "TextChanged.Connect",
+    ],
+    App: ["Route", "RouteChanged.Connect"],
+    Tabs: ["List"],
+    Layout: ["OpenSettings"],
+    Toast: ["Error", "Info", "Success"],
+    Menu: ["OpenAsync"],
+    Secrets: ["Available", "DeleteAsync", "GetAsync", "SetAsync"],
+  },
+}
+
 export default plugin.defineWindow((ctx) => {
+  const contract = resolveWindowContract(ctx, WINDOW_CONTRACT)
+  const hasTaskRuntime = typeof task !== "undefined" && typeof task?.spawn === "function"
+  if (!contract.ok || !hasTaskRuntime) {
+    const missing = [...(contract.ok ? [] : contract.missing), ...(hasTaskRuntime ? [] : ["task.spawn"])]
+    console.error("[opencode-prompt-polish] Desktop host contract mismatch; window UI disabled:", missing.join(", "))
+    return
+  }
   const Server = ctx.GetService("Server")
   const Composer = ctx.GetService("Composer")
   const App = ctx.GetService("App")

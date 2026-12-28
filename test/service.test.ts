@@ -496,3 +496,68 @@ test("runtime API key set in one workspace backend authenticates custom refineme
     workspaceA.setApiKey("")
   }
 })
+
+test("deprecated host generate.text alias still serves default mode when experimental.generate is absent", async () => {
+  const calls: any[] = []
+  const legacy = {
+    async text(this: unknown, input: any) {
+      calls.push({ receiver: this, input })
+      return { text: "请详细说明登录流程的每一步：用户输入凭据、服务端校验身份、颁发会话令牌，并说明失败时的提示与重试方式。" }
+    },
+  }
+  const backend = new PromptPolishBackend({ storage: memoryStorage(), generate: legacy })
+  const result = await backend.refine({
+    text: "登录流程",
+    action: "expand",
+    selection: { providerID: "anthropic", modelID: "claude-sonnet", variant: "high" },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.text, "请详细说明登录流程的每一步：用户输入凭据、服务端校验身份、颁发会话令牌，并说明失败时的提示与重试方式。")
+  assert.equal(result.mode, "current")
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].receiver, legacy)
+  assert.equal(calls[0].input.prompt, buildNativePrompt("expand", "登录流程"))
+})
+
+test("experimental.generate stays preferred over the legacy alias and malformed newer owners fall through", async () => {
+  const invoked: string[] = []
+  const current = {
+    async text() {
+      invoked.push("current")
+      return { text: "新路径结果" }
+    },
+  }
+  const legacy = {
+    async text() {
+      invoked.push("legacy")
+      return { text: "旧路径结果" }
+    },
+  }
+  const both = new PromptPolishBackend({
+    storage: memoryStorage(),
+    experimental: { generate: current },
+    generate: legacy,
+  })
+  const preferred = await both.refine({
+    text: "草稿",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  assert.equal(preferred.ok, true)
+  assert.equal(preferred.text, "新路径结果")
+  assert.deepEqual(invoked, ["current"])
+
+  const partial = new PromptPolishBackend({
+    storage: memoryStorage(),
+    experimental: { generate: {} },
+    generate: legacy,
+  })
+  const fallback = await partial.refine({
+    text: "草稿",
+    action: "polish",
+    selection: { providerID: "p", modelID: "m" },
+  })
+  assert.equal(fallback.ok, true)
+  assert.equal(fallback.text, "旧路径结果")
+  assert.deepEqual(invoked, ["current", "legacy"])
+})

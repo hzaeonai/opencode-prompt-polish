@@ -120,7 +120,7 @@ opencode-prompt-polish/
 │   ├── plugin.toml          # GUI 清单：版本 0.2.4、contract = "1.22"、capabilities = ["server-rpc", "secrets"]。
 │   ├── tsconfig.json
 │   └── icons/               # 描边星芒、扩写、撤回图标（currentColor）。
-├── test/                    # 7 个 *.test.ts：custom / hardening / prompt / service / settings / state / usage。
+├── test/                    # 8 个 *.test.ts：compat / custom / hardening / prompt / service / settings / state / usage。
 ├── design/                  # hero-light.svg、hero-dark.svg：首图矢量设计源文件。
 └── assets/stack-readme/     # 由 design/ 装配的 hero.svg、hero-dark.svg。
 ```
@@ -139,6 +139,16 @@ npm run typecheck   # 仅类型检查
 ```
 
 仅调试 GUI 可运行 `/Applications/OpenCode.app/Contents/MacOS/OpenCode --plugin-dir "$PWD/gui" --plugin-hot`；它只加载 GUI，按钮 RPC 仍需 Server 已加载。
+
+<a name="compatibility"></a>
+
+## 升级兼容策略
+
+- **已验证宿主**：OpenCode Desktop 2.6.7（`@opencode/plugin` 2.6.7，清单声明 `contract = "1.22"`，宿主随包类型为 1.23）。`peerDependencies` 保持 `>=2.6.7 <3.0.0`：2.x 内通过运行时探测兼容，3.0 需实机复验后再放宽声明。
+- **生成接口迁移**：默认模式优先调用当前 `ctx.experimental.generate.text`，并保留 2.x 已标记废弃的 `ctx.generate.text` 作为旧宿主回退；两者都不可用时返回可读的 `NATIVE_UNAVAILABLE` 提示并建议切到自定义模式，不抛异常。自定义模式只依赖插件自己的 HTTP 客户端，不依赖该实验接口。
+- **服务端降级**：`src/compat.ts` 探测存储、RPC 与生成入口。完整存储保留宿主读写错误语义；缺失/半安装存储退回进程内存（设置本次进程有效、不持久化）。RPC 定义兼容命名空间/默认导出/直接 `define`；缺失或注册失败仅禁用桌面控件，`setup` 仍正常完成并记录 `[opencode-prompt-polish]` 日志。清理句柄兼容函数与 `{ dispose }`。
+- **桌面端**：`gui/compat.ts` 在 `defineWindow` 回调最前面核对 `ctx` 原语与 `Server/Composer/App/Tabs/Layout/Toast/Menu/Secrets` 的实际方法；宿主 GUI 契约变化时禁用本插件的窗口 UI，不让异常穿透到桌面宿主。
+- **升级复验**：`npm run check` 覆盖类型检查、69 项单测（含降级与旧生成别名用例）和 GUI 契约探针；升级 OpenCode 后还需真实桌面冒烟一次润色/扩写、5 秒撤回、自定义模式与钥匙串读写，并关注 `@opencode/client` 类型中的 `@deprecated ... Removed in the next minor`。
 
 <a name="license"></a>
 

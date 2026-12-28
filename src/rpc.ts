@@ -1,6 +1,7 @@
 /** Typed, validated RPC contract shared by the server half and desktop client. */
 
-import { Rpc } from "@opencode/plugin/rpc"
+import * as RpcModule from "@opencode/plugin/rpc"
+import { defineRpcCompat } from "./compat.ts"
 
 export const PROMPT_POLISH_RPC_ID = "opencode-prompt-polish"
 
@@ -105,7 +106,7 @@ const selectionSchema = {
   additionalProperties: false,
 } as const
 
-export const PromptPolishRpc = Rpc.define({
+export const PromptPolishRpc = defineRpcCompat(RpcModule, {
   id: PROMPT_POLISH_RPC_ID,
   methods: {
     getSettings: {
